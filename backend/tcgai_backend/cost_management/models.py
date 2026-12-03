@@ -558,3 +558,68 @@ class OperatorPreference(models.Model):
 
     def __str__(self):
         return f"OperatorPreference {self.key}"
+
+
+class AnthropicCostArchiveDay(models.Model):
+    """One day of Anthropic BILLED LLM spend, archived into our own
+    database by the sync_anthropic_archive management command (see
+    anthropic_archive.py) -- one row per (day, key group, model).
+
+    Why this exists (Prof's ruling, 2026-12-03): the billed figures behind
+    every cost view in this app were, until now, fetched LIVE from
+    Anthropic's Admin API on every request (stats_views._build_stats) --
+    nothing was stored, so anything Anthropic stops returning (a retired
+    key's history, a report window closing) would be lost to us. The
+    LEGACY_MONTHLY_SPEND table in stats_views is the scar tissue from
+    exactly that happening once already (Jun-Sep 2026). This table is the
+    durable copy: once a day is archived here, our per-product LLM spend
+    history back to 2026-06-01 no longer depends on Anthropic keeping the
+    reports available.
+
+    billed_usd is Anthropic's billed cost for the row's traffic, derived
+    the same way AnthropicAdapter.get_cost derives it: the cost_report's
+    billed amounts become per-model $/token rates (get_model_rates), and
+    each key's usage_report token counts are priced at those rates. It is
+    an allocation of the real billed total by key share -- cost_report
+    itself cannot be grouped by api_key_id -- not a second, invented
+    figure. The token columns are the usage_report counts the billed
+    figure was priced from, kept beside it so the row can be re-priced
+    and audited without another API call.
+
+    key_group is the env-configured key list the day's API key belongs to
+    (see anthropic_archive.key_group_ids): 'chatbot' (the chatbot's keys),
+    'app' (the AOP/loop key list), 'costapp' (this app's judge keys). The
+    product mapping lives in anthropic_archive.KEY_GROUP_PRODUCT --
+    chatbot -> shopper; app and costapp -> ops.
+    """
+
+    KEY_GROUP_CHOICES = [
+        ("chatbot", "Chatbot keys"),
+        ("app", "App / AOP loop keys"),
+        ("costapp", "Cost app (judge) keys"),
+    ]
+
+    day = models.DateField(db_index=True)
+    key_group = models.CharField(max_length=16, choices=KEY_GROUP_CHOICES)
+    # Date-suffix-normalized model id ("claude-sonnet-5", never
+    # "claude-sonnet-5-20251001") -- the same normalization the adapter's
+    # rate derivation applies, so archive rows join cleanly to rates.
+    model = models.CharField(max_length=128)
+    billed_usd = models.DecimalField(max_digits=12, decimal_places=6)
+    uncached_input_tokens = models.BigIntegerField(default=0)
+    output_tokens = models.BigIntegerField(default=0)
+    cache_creation_tokens = models.BigIntegerField(default=0)
+    cache_read_tokens = models.BigIntegerField(default=0)
+    synced_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["day", "key_group", "model"],
+                name="anthropic_archive_day_group_model_uniq",
+            )
+        ]
+        ordering = ["day", "key_group", "model"]
+
+    def __str__(self):
+        return f"AnthropicCostArchiveDay {self.day} {self.key_group} {self.model} ${self.billed_usd}"

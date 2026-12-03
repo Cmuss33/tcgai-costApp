@@ -36,8 +36,10 @@ def api_login_or_token_required(view_func):
     which credential failed. Use this decorator ONLY on the endpoints the
     token is scoped to (the commercial-impact headline view and its
     per-order drill-down, the accuracy feed and its per-chat companion
-    view, and get_usage_by_key -- whose per-key rows the Command Center's
-    AI COSTS panel renders, the wiring src/aiCosts.js always promised).
+    view, get_usage_by_key -- whose per-key rows the Command Center's
+    AI COSTS panel renders, the wiring src/aiCosts.js always promised --
+    and llm-spend-by-product, the per-product billed/computed LLM spend
+    series the Verity Ops screen reads).
     """
 
     @wraps(view_func)
