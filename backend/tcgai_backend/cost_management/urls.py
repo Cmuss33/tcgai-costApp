@@ -42,6 +42,7 @@ urlpatterns = [
     path('config/', views.get_config, name='config'),
     path('shops/', views.get_shops, name='shops'),
     path('get_usage_by_key/', stats_views.usage_by_key, name='get_usage_by_key'),
+    path('llm-spend-by-product/', stats_views.llm_spend_by_product, name='llm_spend_by_product'),
     path('cost_reconciliation/', stats_views.cost_reconciliation, name='cost_reconciliation'),
     path('commercial_impact/', stats_views.commercial_impact, name='commercial_impact'),
     path('commercial_impact/orders/', stats_views.commercial_impact_orders, name='commercial_impact_orders'),

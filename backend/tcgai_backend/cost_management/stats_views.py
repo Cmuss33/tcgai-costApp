@@ -15,7 +15,8 @@ from django.utils import timezone
 
 from . import views as base_views
 from .llm_provider_adapter_implementations import app_api_key_ids, chat_api_key_ids
-from .models import AttributedOrder, CartEvent, Chat, Message
+from .anthropic_archive import KEY_GROUP_PRODUCT
+from .models import AnthropicCostArchiveDay, AttributedOrder, CartEvent, Chat, Message
 
 # Trailing dated snapshot suffix on model IDs, e.g. "-20251001" in
 # "claude-haiku-4-5-20251001". Stripped from both sides before rate matching
@@ -2388,3 +2389,91 @@ def cart_funnel(request):
     })
     cache.set(key, payload, CURRENT_TTL if month_start == current else PAST_TTL)
     return JsonResponse(payload)
+
+
+@api_login_or_token_required
+def llm_spend_by_product(request):
+    """Per-product LLM spend by month -- the contract the Verity Ops
+    screen reads (Prof's first-screen ruling, 2026-12-03: AWS infra and
+    LLM costs since 2026-06-01, broken down by product).
+
+    GET /api/cost/llm-spend-by-product/?since=YYYY-MM-DD (default
+    2026-06-01, the ledger's lifetime start). One entry per month from
+    `since`'s month through the current month -- months with no archive
+    coverage still appear, with billed 0, never a fabricated figure.
+
+    Two figures per product, kept as SEPARATE fields so they can be
+    cross-checked against each other, never blended:
+
+    - billed_usd: Anthropic's billed spend, from the ARCHIVE
+      (AnthropicCostArchiveDay rows written by sync_anthropic_archive),
+      key groups mapped to products via
+      anthropic_archive.KEY_GROUP_PRODUCT (chatbot -> shopper;
+      app + costapp -> ops). No live Anthropic call is made for this
+      figure -- if the archive has not been synced for a month, the
+      month reports what the archive holds (0), which is the honest
+      state of our own copy.
+    - computed_usd: our own per-conversation metering. For shopper,
+      the month's Chat/Message rows priced with the existing logged-
+      spend logic (_logged_spend_split at the month's derived rates --
+      real + bot, i.e. every logged conversation). Null when the
+      month's rates can't be derived (no rate source prices at zero
+      and calls it computed). For ops, null BY DESIGN: Ops' own
+      per-call cost stamps live in the Ops (AOP) database and are
+      cross-checked there, not re-derived here.
+
+    archive_earliest is the earliest day in the whole archive (or
+    null) -- the archive's true coverage floor, so the reader can see
+    if the backfill reached 2026-06-01 or the API window stopped
+    short of it.
+    """
+    raw_since = request.GET.get("since") or "2026-06-01"
+    try:
+        since = datetime.strptime(raw_since, "%Y-%m-%d").date()
+    except (ValueError, TypeError):
+        return JsonResponse({"error": "invalid since; expected YYYY-MM-DD"}, status=400)
+    first_month = since.replace(day=1)
+
+    billed_by_month = {}
+    for row in (
+        AnthropicCostArchiveDay.objects.filter(day__gte=since)
+        .values("day", "key_group")
+        .annotate(total=Sum("billed_usd"))
+    ):
+        product = KEY_GROUP_PRODUCT.get(row["key_group"])
+        if product is None:
+            continue
+        entry = billed_by_month.setdefault(f"{row['day']:%Y-%m}", {})
+        entry[product] = entry.get(product, Decimal("0")) + row["total"]
+
+    earliest = AnthropicCostArchiveDay.objects.aggregate(m=Min("day"))["m"]
+
+    months = []
+    totals = {p: {"billed_usd": 0.0, "computed_usd": None} for p in ("shopper", "ops")}
+    for month_start in month_iter(first_month, current_month_start()):
+        month_key = f"{month_start:%Y-%m}"
+        billed = billed_by_month.get(month_key, {})
+        rates = _rates_for(month_start)
+        if rates:
+            split = _logged_spend_split(month_start, rates)
+            shopper_computed = round(split["real"] + split["bot"], 2)
+        else:
+            shopper_computed = None
+        products = {}
+        for product in ("shopper", "ops"):
+            billed_usd = round(float(billed.get(product, Decimal("0"))), 2)
+            computed_usd = shopper_computed if product == "shopper" else None
+            products[product] = {"billed_usd": billed_usd, "computed_usd": computed_usd}
+            totals[product]["billed_usd"] = round(totals[product]["billed_usd"] + billed_usd, 2)
+            if computed_usd is not None:
+                totals[product]["computed_usd"] = round(
+                    (totals[product]["computed_usd"] or 0) + computed_usd, 2
+                )
+        months.append({"month": month_key, "products": products})
+
+    return JsonResponse({
+        "since": since.isoformat(),
+        "archive_earliest": earliest.isoformat() if earliest else None,
+        "months": months,
+        "totals": totals,
+    })
