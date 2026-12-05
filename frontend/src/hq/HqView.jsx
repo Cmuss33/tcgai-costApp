@@ -25,6 +25,10 @@ function num(n) {
   return typeof n === "number" ? n.toLocaleString("en-CA") : n;
 }
 
+function pct(n) {
+  return typeof n === "number" ? n.toFixed(1) : n;
+}
+
 function storeName(domain) {
   if (!domain) return "Your store";
   const base = domain.replace(/\.myshopify\.com$/, "");
@@ -140,20 +144,20 @@ function PulseCard({ panel }) {
       <p className="hq-card__sub">{PRODUCT_SUBS.Pulse}</p>
       {m.priced_pct != null && (
         <p className="hq-card__line">
-          <strong>{m.priced_pct}%</strong> of your catalogue is priced
+          <strong>{pct(m.priced_pct)}%</strong> of your catalogue is priced
           {m.priced_count != null && m.catalogue_total != null &&
             ` (${num(m.priced_count)} of ${num(m.catalogue_total)} cards)`}
         </p>
       )}
       {m.verified_within_7d_pct != null && (
         <p className="hq-card__line">
-          <strong>{m.verified_within_7d_pct}%</strong> of priced cards were
+          <strong>{pct(m.verified_within_7d_pct)}%</strong> of priced cards were
           verified in the last 7 days
         </p>
       )}
       {m.pulse_matched_pct != null && (
         <p className="hq-card__line">
-          <strong>{m.pulse_matched_pct}%</strong> of your products are
+          <strong>{pct(m.pulse_matched_pct)}%</strong> of your products are
           matched in Pulse
           {m.products != null && ` (${num(m.products)} products)`}
         </p>
@@ -181,7 +185,7 @@ function PulseCard({ panel }) {
                 {games.map((g) => (
                   <li key={g.game}>
                     <span>{g.game}</span>
-                    <span>{g.pct}% in the catalogue, with photo</span>
+                    <span>{pct(g.pct)}% in the catalogue, with photo</span>
                   </li>
                 ))}
               </ul>
@@ -207,7 +211,7 @@ function ShelfCard({ panel }) {
       <p className="hq-card__sub">{PRODUCT_SUBS.Shelf}</p>
       {m.ready_to_sell_pct != null && (
         <p className="hq-card__line">
-          <strong>{m.ready_to_sell_pct}%</strong> of your products are
+          <strong>{pct(m.ready_to_sell_pct)}%</strong> of your products are
           ready to sell
           {m.priced_count != null && m.catalogue_products != null &&
             ` (${num(m.priced_count)} of ${num(m.catalogue_products)} priced)`}
@@ -233,8 +237,12 @@ function ShelfCard({ panel }) {
 function HqView() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [data, setData] = useState(null);
-  const [error, setError] = useState(null);
+  // The loaded payload and any load failure are keyed to the shop they
+  // were fetched for: when the requested shop changes, neither counts as
+  // current, so the view falls back to the loading state instead of
+  // leaving the previous store's glance on screen.
+  const [payload, setPayload] = useState(null);
+  const [failure, setFailure] = useState(null);
 
   const shop = searchParams.get("shop");
 
@@ -253,17 +261,23 @@ function HqView() {
         }
         if (!res.ok) throw new Error(`hq ${res.status}`);
         const body = await res.json();
-        if (!cancelled) setData(body);
+        if (!cancelled) setPayload({ shop, body });
       })
       .catch(() => {
         if (!cancelled) {
-          setError("Couldn't load your morning glance. Try again in a moment.");
+          setFailure({
+            shop,
+            message: "Couldn't load your morning glance. Try again in a moment.",
+          });
         }
       });
     return () => {
       cancelled = true;
     };
   }, [navigate, shop]);
+
+  const data = payload && payload.shop === shop ? payload.body : null;
+  const error = !data && failure && failure.shop === shop ? failure.message : null;
 
   if (error) {
     return (
@@ -303,7 +317,7 @@ function HqView() {
             <label className="hq__picker">
               Store{" "}
               <select
-                value={data.store ?? ""}
+                value={shop ?? data.store ?? ""}
                 onChange={(e) => {
                   const next = new URLSearchParams(searchParams);
                   if (e.target.value) next.set("shop", e.target.value);
