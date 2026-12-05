@@ -83,3 +83,80 @@
 .hq-plan { margin-top: 28px; color: var(--dim); font-size: 0.95rem; }
 .hq__pick, .hq__loading { color: var(--dim); }
 .hq__error { color: var(--bad); }
+
+/* Prices view -- the owner policy channel (HqPrices.jsx). */
+.hq-tabs { display: flex; gap: 8px; margin-bottom: 24px; }
+.hq-tabs__btn {
+  padding: 8px 16px; border-radius: 999px; cursor: pointer;
+  background: var(--panel); color: var(--dim);
+  border: 1px solid var(--edge); font: inherit; font-size: 0.95rem;
+}
+.hq-tabs__btn--on { color: var(--text); border-color: #6a9bff; }
+
+.hq-prices__intro { color: var(--dim); margin: 0 0 18px; max-width: 70ch; }
+.hq-prices__listhead { font-size: 1.25rem; margin: 28px 0 14px; }
+
+.hq-editor { margin-top: 18px; }
+.hq-editor h2 { margin: 0; font-size: 1.25rem; }
+.hq-editor__text {
+  width: 100%; margin-top: 6px; padding: 12px; border-radius: 10px;
+  background: var(--bg); color: var(--text); border: 1px solid var(--edge);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88rem; line-height: 1.5; resize: vertical;
+}
+.hq-editor__note { display: block; margin-top: 12px; color: var(--dim); font-size: 0.92rem; }
+.hq-editor__note input, .hq-editor__reapply input, .hq-editor__reapply select {
+  margin-left: 6px; padding: 6px 10px; border-radius: 8px;
+  background: var(--bg); color: var(--text); border: 1px solid var(--edge);
+  font: inherit;
+}
+.hq-editor__note input { width: min(480px, 70vw); }
+.hq-editor__actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+.hq-editor__confirm { color: var(--gentle); }
+.hq-editor__reapply {
+  margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--edge);
+  display: flex; gap: 14px; flex-wrap: wrap; align-items: center;
+  color: var(--dim); font-size: 0.92rem;
+}
+.hq-editor__reapply h3 {
+  width: 100%; margin: 0; color: var(--text); font-size: 1.05rem;
+}
+
+.hq-btn {
+  padding: 8px 16px; border-radius: 8px; cursor: pointer;
+  background: var(--panel); color: var(--text);
+  border: 1px solid var(--edge); font: inherit; font-size: 0.95rem;
+}
+.hq-btn:disabled { opacity: 0.55; cursor: default; }
+.hq-btn--apply { border-color: var(--gentle); color: var(--gentle); }
+
+.hq-intents { display: grid; gap: 16px; }
+.hq-intent h3 { margin: 0; font-size: 1.05rem; }
+.hq-intent__head {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+}
+.hq-pill {
+  padding: 2px 10px; border-radius: 999px; font-size: 0.82rem;
+  border: 1px solid var(--edge); color: var(--dim);
+}
+.hq-pill--pending { color: var(--gentle); border-color: var(--gentle); }
+.hq-pill--completed { color: var(--good); border-color: var(--good); }
+.hq-pill--failed { color: var(--bad); border-color: var(--bad); }
+.hq-intent__pending { color: var(--gentle); }
+.hq-intent__failed { color: var(--bad); }
+
+.hq-preview__warn {
+  border: 1px solid var(--gentle); border-radius: 10px;
+  padding: 8px 12px; background: rgba(255, 182, 46, 0.08); color: var(--text);
+}
+
+.hq-raw { margin-top: 10px; }
+.hq-raw summary {
+  color: #6a9bff; cursor: pointer; font-size: 0.9rem;
+  text-decoration: underline;
+}
+.hq-raw pre {
+  overflow-x: auto; padding: 12px; border-radius: 10px;
+  background: var(--bg); border: 1px solid var(--edge);
+  font-size: 0.82rem; line-height: 1.5; color: var(--dim);
+}

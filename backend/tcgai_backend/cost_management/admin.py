@@ -4,6 +4,7 @@ from django.contrib import admin, messages
 from .models import (
     Chat,
     CostMethodologyChange,
+    PolicyIntent,
     ProductOutcomeSnapshot,
     StoreOwner,
     StorePlan,
@@ -104,6 +105,14 @@ class ProductOutcomeSnapshotAdmin(admin.ModelAdmin):
     list_filter = ("product", "shop")
     search_fields = ("shop", "source")
     ordering = ("shop", "product", "-as_of")
+
+
+@admin.register(PolicyIntent)
+class PolicyIntentAdmin(admin.ModelAdmin):
+    list_display = ("id", "shop", "kind", "author", "status", "created_at", "resolved_at")
+    list_filter = ("kind", "status", "shop")
+    search_fields = ("shop", "change_note")
+    ordering = ("-created_at",)
 
 
 @admin.register(StorePlan)

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import HqPrices from "./HqPrices";
 import "./HqView.css";
 
 const API_URL = import.meta.env.VITE_API_URL ?? "";
@@ -201,7 +202,7 @@ function PulseCard({ panel }) {
   );
 }
 
-function ShelfCard({ panel }) {
+function ShelfCard({ panel, onPrices }) {
   if (!panel) return null;
   if (panel.status !== "measured") return <NotRunningCard panel={panel} />;
   const m = panel.metrics || {};
@@ -230,6 +231,11 @@ function ShelfCard({ panel }) {
         </p>
       )}
       <p className="hq-card__asof">Measured {dateLabel(panel.as_of)}</p>
+      {onPrices && (
+        <button type="button" className="hq-card__toggle" onClick={onPrices}>
+          Manage your pricing policy
+        </button>
+      )}
     </section>
   );
 }
@@ -243,6 +249,7 @@ function HqView() {
   // leaving the previous store's glance on screen.
   const [payload, setPayload] = useState(null);
   const [failure, setFailure] = useState(null);
+  const [view, setView] = useState("glance");
 
   const shop = searchParams.get("shop");
 
@@ -345,18 +352,50 @@ function HqView() {
           </p>
         ) : (
           <>
-            {data.attention && (
-              <p className="hq-attention">{data.attention.text}</p>
+            <nav className="hq-tabs" aria-label="HQ views">
+              <button
+                type="button"
+                className={
+                  "hq-tabs__btn" + (view === "glance" ? " hq-tabs__btn--on" : "")
+                }
+                onClick={() => setView("glance")}
+              >
+                Morning glance
+              </button>
+              <button
+                type="button"
+                className={
+                  "hq-tabs__btn" + (view === "prices" ? " hq-tabs__btn--on" : "")
+                }
+                onClick={() => setView("prices")}
+              >
+                Prices
+              </button>
+            </nav>
+            {view === "prices" ? (
+              <HqPrices
+                shop={data.store}
+                shelfRunning={data.products?.shelf?.status === "measured"}
+              />
+            ) : (
+              <>
+                {data.attention && (
+                  <p className="hq-attention">{data.attention.text}</p>
+                )}
+                <div className="hq-grid">
+                  <ShopperCard panel={data.products?.shopper} />
+                  <PulseCard panel={data.products?.pulse} />
+                  <ShelfCard
+                    panel={data.products?.shelf}
+                    onPrices={() => setView("prices")}
+                  />
+                  <NotRunningCard panel={data.products?.backoffice} />
+                </div>
+                <footer className="hq-plan">
+                  {data.plan?.line ?? data.plan?.message}
+                </footer>
+              </>
             )}
-            <div className="hq-grid">
-              <ShopperCard panel={data.products?.shopper} />
-              <PulseCard panel={data.products?.pulse} />
-              <ShelfCard panel={data.products?.shelf} />
-              <NotRunningCard panel={data.products?.backoffice} />
-            </div>
-            <footer className="hq-plan">
-              {data.plan?.line ?? data.plan?.message}
-            </footer>
           </>
         )}
       </div>
