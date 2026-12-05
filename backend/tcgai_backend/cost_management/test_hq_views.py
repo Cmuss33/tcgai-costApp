@@ -18,13 +18,14 @@ as much as the numbers:
   and the plan line report honest empty states, never sample figures.
 """
 
-from datetime import timedelta
+from datetime import date, timedelta
+from decimal import Decimal
 
 from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from .models import Chat, Message
+from .models import Chat, Message, StorePlan
 
 URL = "/api/cost/hq/morning_glance/"
 SHOP_A = "shop-a.myshopify.com"
@@ -217,6 +218,52 @@ class MorningGlanceTests(TestCase):
         for product in ("pulse", "shelf", "backoffice"):
             self.assertEqual(products[product]["status"], "not_running")
             self.assertNotIn("headline_score", products[product])
+
+    # --- The plan line: recorded source only ----------------------------
+
+    def test_recorded_plan_renders_one_plain_line(self):
+        self._chat(self.this_month.replace(day=5), score=90)
+        StorePlan.objects.create(
+            shop=SHOP_A,
+            plan_name="Verity Shopper",
+            price_cad=Decimal("199.00"),
+            cadence="month",
+            source="Owner agreement, 2026-11-12.",
+            recorded_date=date(2026, 12, 5),
+        )
+        plan = self._get().json()["plan"]
+        self.assertEqual(plan["status"], "recorded")
+        self.assertEqual(plan["line"], "Your plan: Verity Shopper -- CA$199/month")
+        self.assertEqual(plan["price_cad"], "199.00")
+        self.assertEqual(plan["cadence"], "month")
+        self.assertEqual(plan["recorded_date"], "2026-12-05")
+
+    def test_plan_price_keeps_cents_when_not_whole(self):
+        self._chat(self.this_month.replace(day=5), score=90)
+        StorePlan.objects.create(
+            shop=SHOP_A,
+            plan_name="Verity Shopper",
+            price_cad=Decimal("199.50"),
+            cadence="month",
+            source="Owner agreement.",
+            recorded_date=date(2026, 12, 5),
+        )
+        plan = self._get().json()["plan"]
+        self.assertEqual(plan["line"], "Your plan: Verity Shopper -- CA$199.50/month")
+
+    def test_store_without_a_plan_record_stays_not_recorded(self):
+        self._chat(self.this_month.replace(day=5), shop=SHOP_B, score=90)
+        plan = self._get({"shop": SHOP_B}).json()["plan"]
+        self.assertEqual(plan["status"], "not_recorded")
+        self.assertIsNone(plan["line"])
+
+    def test_seeded_pvpshoppe_plan_is_the_verified_agreement(self):
+        # Migration 0036 seeds exactly one plan: PvpShoppe's verified
+        # Verity Shopper agreement (CA$199/month, agreed 2026-11-12).
+        plan = StorePlan.objects.get(shop="pvpshoppe.myshopify.com")
+        self.assertEqual(plan.plan_name, "Verity Shopper")
+        self.assertEqual(plan.price_cad, Decimal("199.00"))
+        self.assertIn("2026-11-12", plan.source)
 
     # --- The boundary: no internal numbers at any depth -----------------
 
