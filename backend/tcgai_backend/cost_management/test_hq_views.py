@@ -313,24 +313,55 @@ class MorningGlanceTests(TestCase):
         self.assertEqual(payload["products"]["pulse"]["status"], "not_running")
 
     def test_seeded_snapshots_are_the_verified_measurements(self):
-        # Migration 0037 seeds only verified measurements.
+        # Migrations 0037 + 0039 seed only verified measurements.
+        # The latest PvpShoppe Pulse snapshot is the Dec 5 per-game
+        # production measurement; the Dec 4 row stays as history.
         pvp_pulse = ProductOutcomeSnapshot.objects.get(
-            shop="pvpshoppe.myshopify.com", product="pulse"
+            shop="pvpshoppe.myshopify.com", product="pulse",
+            as_of=date(2026, 12, 5),
         )
-        self.assertEqual(pvp_pulse.as_of, date(2026, 12, 4))
-        self.assertEqual(pvp_pulse.metrics["priced_pct"], 94.0)
-        self.assertEqual(pvp_pulse.metrics["priced_count"], 67217)
+        self.assertEqual(pvp_pulse.metrics["priced_pct"], 94.1)
+        self.assertEqual(pvp_pulse.metrics["priced_count"], 67325)
         self.assertEqual(pvp_pulse.metrics["catalogue_total"], 71520)
-        self.assertEqual(pvp_pulse.metrics["verified_within_7d_pct"], 97.8)
+        self.assertEqual(pvp_pulse.metrics["verified_within_7d_pct"], 97.7)
+        self.assertEqual(pvp_pulse.metrics["verified_within_7d_count"], 65761)
+        self.assertEqual(pvp_pulse.metrics["not_verified_over_14d_count"], 979)
+        dec4 = ProductOutcomeSnapshot.objects.get(
+            shop="pvpshoppe.myshopify.com", product="pulse",
+            as_of=date(2026, 12, 4),
+        )
+        self.assertEqual(dec4.metrics["priced_count"], 67217)
+        self.assertNotIn("completeness_by_game", dec4.metrics)
+        # Per-game completeness, measured Dec 5 (held with photo /
+        # known printings), with the per-game priced figures alongside.
+        by_game = {
+            row["game"]: row for row in pvp_pulse.metrics["completeness_by_game"]
+        }
+        self.assertEqual(
+            set(by_game),
+            {
+                "Pokémon", "One Piece", "Dragon Ball Masters",
+                "Dragon Ball Fusion World", "Union Arena", "Gundam",
+            },
+        )
+        self.assertEqual(by_game["Pokémon"]["pct"], 99.1)
+        self.assertEqual(by_game["Pokémon"]["priced_count"], 35038)
+        self.assertEqual(by_game["Pokémon"]["known_count"], 37201)
+        self.assertEqual(by_game["Pokémon"]["with_photo_count"], 36876)
+        self.assertEqual(by_game["Dragon Ball Masters"]["priced_pct"], 88.4)
+        self.assertEqual(by_game["Union Arena"]["pct"], 94.0)
+        self.assertEqual(
+            sum(row["known_count"] for row in by_game.values()), 71520
+        )
+        self.assertEqual(
+            sum(row["priced_count"] for row in by_game.values()), 67325
+        )
         tcg_shelf = ProductOutcomeSnapshot.objects.get(
             shop="tcg-ai.myshopify.com", product="shelf"
         )
         self.assertEqual(tcg_shelf.as_of, date(2026, 12, 5))
         self.assertEqual(tcg_shelf.metrics["ready_to_sell_pct"], 87.8)
         self.assertEqual(tcg_shelf.metrics["priced_count"], 351)
-        # No per-game completeness was seeded: the mock-up figures were
-        # illustrative, not measured.
-        self.assertNotIn("completeness_by_game", pvp_pulse.metrics)
         # PvpShoppe has no Shelf; Backoffice runs nowhere.
         self.assertFalse(
             ProductOutcomeSnapshot.objects.filter(
