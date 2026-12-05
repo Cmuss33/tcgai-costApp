@@ -8,7 +8,11 @@ GET /api/cost/hq/morning_glance/, returning exactly what the glance
 renders and nothing else, plus the write endpoint
 POST /api/cost/hq/ingest_snapshot/, the machine-token transport by
 which Verity-estate publishers record the outcome snapshots the
-glance renders (its contract is pinned at the view below).
+glance renders (its contract is pinned at the view below), plus the
+policy-intent channel under /api/cost/hq/policy_intents/ -- the
+store-and-forward path by which an owner asks their store's Shelf
+estate to dry-run, apply or re-apply a pricing policy without HQ
+gaining any connection to the estate (pinned at the views below).
 
 The split spec's hard rules shape every choice here:
 
@@ -54,12 +58,18 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from .api_auth import api_login_required, api_token_required
+from .hq_intents import (
+    IntentValidationError,
+    create_policy_intent,
+    record_intent_result,
+    serialize_intent,
+)
 from .hq_snapshots import (
     SnapshotAlreadyExists,
     SnapshotValidationError,
     create_outcome_snapshot,
 )
-from .models import Chat, ProductOutcomeSnapshot, StorePlan
+from .models import Chat, PolicyIntent, ProductOutcomeSnapshot, StorePlan
 from .month_utils import (
     CONVERSATION_START_DATE,
     apply_shop_filter,
@@ -456,3 +466,208 @@ def ingest_snapshot(request):
         },
         status=201,
     )
+
+
+# ---------------------------------------------------------------------
+# Policy intents -- the HQ half of the owner policy channel.
+#
+# The Shelf estate's policy API stays private to the Verity host: HQ
+# never calls it and it never calls HQ's owner surface. The channel is
+# store-and-forward through PolicyIntent rows:
+#
+# - the owner surface (session login, the glance's rules: an owner is
+#   flattened to their own store, an internal login names the store)
+#   records intents from the Prices page;
+# - the machine surface (machine token ONLY, like ingest_snapshot)
+#   is the estate poller's: GET the pending list, execute each intent
+#   against the store's Shelf estate, POST the outcome back.
+#
+# Results are first-result-wins (see hq_intents.record_intent_result):
+# the estate executes before it posts, so a re-post after a crash
+# must return the recorded state, never re-record -- and never give
+# the estate a second execution's outcome a home here. What the
+# estate posts (previews, apply receipts, error detail) is owner
+# terms by construction and HQ renders it verbatim.
+# ---------------------------------------------------------------------
+
+
+def _intent_caller_shop(request, body=None):
+    """The store an intent-surface caller acts for.
+
+    An owner account is flattened to its own store (a ?shop= naming
+    another store never takes effect, exactly as on the glance). An
+    internal login names the store with ?shop= (or a "shop" field in
+    the body). None when no store can be determined.
+    """
+    owner_shop = _owner_shop(request)
+    if owner_shop:
+        return owner_shop
+    shop = request.GET.get("shop") or (body or {}).get("shop")
+    if isinstance(shop, str) and shop.strip():
+        return shop.strip()
+    return None
+
+
+@api_token_required
+def _policy_intent_machine_list(request):
+    """GET /api/cost/hq/policy_intents/?status=pending -- the poller's queue.
+
+    Machine token only: this list carries owners' policy candidates,
+    and the session that created an intent must not double as the
+    channel that executes it. ?status= filters (any value; a value
+    that matches nothing returns an empty list), ?shop= narrows to
+    one store. Oldest first -- execution order. Intent data only.
+    """
+    intents = PolicyIntent.objects.select_related("author").order_by(
+        "created_at", "id"
+    )
+    status = request.GET.get("status")
+    if status:
+        intents = intents.filter(status=status)
+    shop = request.GET.get("shop")
+    if shop:
+        intents = intents.filter(shop=shop)
+    return JsonResponse(
+        {"intents": [serialize_intent(i) for i in intents[:200]]}
+    )
+
+
+@api_login_required
+def _policy_intent_owner_create(request):
+    """POST /api/cost/hq/policy_intents/ -- record one intent.
+
+    Session login only (the machine token is NOT accepted here: the
+    estate executes intents, it does not author them). The intent is
+    created for the caller's store -- an owner's own, an internal
+    login's ?shop= -- and only for a store HQ already knows, so an
+    invented domain cannot queue work the estate would chase. The
+    shared validation (hq_intents.create_policy_intent) pins the
+    kind and the candidate shape; a bad one is a 400, nothing
+    written.
+    """
+    try:
+        data = json.loads(request.body.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        data = None
+    if not isinstance(data, dict):
+        return JsonResponse(
+            {"error": "Request body must be a JSON object."}, status=400
+        )
+    shop = _intent_caller_shop(request, data)
+    if shop is None:
+        return JsonResponse(
+            {"error": "A shop is required (?shop=<domain>)."}, status=400
+        )
+    if not _is_known_shop(shop):
+        return JsonResponse({"error": f"Unknown shop '{shop}'."}, status=400)
+    try:
+        intent = create_policy_intent(
+            shop=shop,
+            kind=data.get("kind"),
+            author=request.user,
+            change_note=data.get("change_note", ""),
+            candidate=data.get("candidate"),
+        )
+    except IntentValidationError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    return JsonResponse(serialize_intent(intent), status=201)
+
+
+@csrf_exempt
+@require_http_methods(["GET", "POST"])
+def policy_intents(request):
+    """The intent collection: machine GET, owner POST.
+
+    One path, two surfaces, each with its own credential -- the GET
+    is the poller's (machine token), the POST is the owner's
+    (session). Neither credential admits the other method.
+    """
+    if request.method == "GET":
+        return _policy_intent_machine_list(request)
+    return _policy_intent_owner_create(request)
+
+
+@csrf_exempt
+@api_token_required
+@require_http_methods(["POST"])
+def policy_intent_result(request, intent_id):
+    """POST /api/cost/hq/policy_intents/<id>/result/ -- record an outcome.
+
+    Machine token only. Body: {"status": "completed"|"failed",
+    "result": {...}}. FIRST RESULT WINS: an already-resolved intent
+    returns its recorded state with 200 and writes nothing, so the
+    poller can safely re-post after a crash. A result for a pending
+    intent records it (status, payload, resolved_at) and returns the
+    updated intent. An invalid status is a 400; an unknown id a 404.
+    """
+    intent = (
+        PolicyIntent.objects.select_related("author")
+        .filter(pk=intent_id)
+        .first()
+    )
+    if intent is None:
+        return JsonResponse(
+            {"error": f"Unknown policy intent {intent_id}."}, status=404
+        )
+    if intent.status != "pending":
+        return JsonResponse(serialize_intent(intent))
+    try:
+        data = json.loads(request.body.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        data = None
+    if not isinstance(data, dict):
+        return JsonResponse(
+            {"error": "Request body must be a JSON object."}, status=400
+        )
+    try:
+        intent, _recorded = record_intent_result(
+            intent, status=data.get("status"), result=data.get("result")
+        )
+    except IntentValidationError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    return JsonResponse(serialize_intent(intent))
+
+
+@api_login_required
+@require_http_methods(["GET"])
+def policy_intents_mine(request):
+    """GET /api/cost/hq/policy_intents/mine/ -- the caller's store's intents.
+
+    Session login only. An owner sees their own store's intents and
+    nothing else's (their ?shop= is ignored, as everywhere on this
+    surface); an internal login may narrow with ?shop= or see all.
+    Newest first -- this is the list the Prices page polls.
+    """
+    owner_shop = _owner_shop(request)
+    intents = PolicyIntent.objects.select_related("author")
+    if owner_shop:
+        intents = intents.filter(shop=owner_shop)
+    else:
+        shop = request.GET.get("shop")
+        if shop:
+            intents = intents.filter(shop=shop)
+    return JsonResponse(
+        {"intents": [serialize_intent(i) for i in intents[:100]]}
+    )
+
+
+@api_login_required
+@require_http_methods(["GET"])
+def policy_intent_detail(request, intent_id):
+    """GET /api/cost/hq/policy_intents/<id>/ -- one intent, store-scoped.
+
+    Session login only. Another store's intent is a 404, not a 403:
+    on the owner surface a store's intents are simply not there to
+    anyone but that store.
+    """
+    intent = (
+        PolicyIntent.objects.select_related("author")
+        .filter(pk=intent_id)
+        .first()
+    )
+    owner_shop = _owner_shop(request)
+    if intent is None or (owner_shop and intent.shop != owner_shop):
+        return JsonResponse(
+            {"error": f"Unknown policy intent {intent_id}."}, status=404
+        )
+    return JsonResponse(serialize_intent(intent))

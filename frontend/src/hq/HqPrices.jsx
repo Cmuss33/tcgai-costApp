@@ -1,0 +1,594 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+
+const API_URL = import.meta.env.VITE_API_URL ?? "";
+
+const KIND_LABELS = {
+  dry_run: "Preview",
+  apply: "Apply",
+  reapply: "Re-apply",
+};
+
+const PENDING_LINES = {
+  dry_run: "Running your preview…",
+  apply: "Applying your policy…",
+  reapply: "Re-applying the earlier version…",
+};
+
+function dateTimeLabel(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString("en-CA", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function isPlainObject(v) {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/* The estate's preview, rendered as posted (policy API contract
+   section 4): counts, holds by reason, price bands, largest movers,
+   catalogue value. The figures are owner terms by construction on
+   the estate side; this component renders them, never recomputes. */
+function Preview({ preview }) {
+  if (!isPlainObject(preview)) return null;
+  const counts = isPlainObject(preview.counts) ? preview.counts : null;
+  const holds = isPlainObject(preview.holds_by_reason)
+    ? Object.entries(preview.holds_by_reason)
+    : [];
+  const bands = Array.isArray(preview.bands) ? preview.bands : [];
+  const movers = isPlainObject(preview.largest_movers)
+    ? preview.largest_movers
+    : null;
+  const value = isPlainObject(preview.catalogue_value)
+    ? preview.catalogue_value
+    : null;
+
+  const countBits = [];
+  if (counts) {
+    const bits = [
+      ["products", "products"],
+      ["priced", "priced"],
+      ["held", "held"],
+      ["moved_up", "moved up"],
+      ["moved_down", "moved down"],
+      ["unchanged", "unchanged"],
+      ["newly_priced", "newly priced"],
+      ["newly_held", "newly held"],
+      ["above_band", "above the approval band"],
+    ];
+    for (const [key, label] of bits) {
+      if (counts[key] != null) countBits.push(`${counts[key]} ${label}`);
+    }
+  }
+
+  return (
+    <div className="hq-preview">
+      {preview.facts_warning && (
+        <p className="hq-preview__warn">{preview.facts_warning}</p>
+      )}
+      {countBits.length > 0 && (
+        <p className="hq-card__line">{countBits.join(" · ")}</p>
+      )}
+      {holds.length > 0 && (
+        <ul className="hq-trend">
+          {holds.map(([reason, n]) => (
+            <li key={reason}>
+              <span>Held — {reason.replaceAll("_", " ")}</span>
+              <span>{n}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {bands.length > 0 && (
+        <ul className="hq-trend">
+          {bands.map((b) => (
+            <li key={b.band}>
+              <span>Market {b.band}</span>
+              <span>
+                {b.moved} moved ({b.moved_up} up, {b.moved_down} down)
+                {b.value_delta != null && ` · value ${b.value_delta}`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {movers &&
+        ["by_pct", "by_dollars"].map((which) =>
+          Array.isArray(movers[which]) && movers[which].length > 0 ? (
+            <ul className="hq-trend" key={which}>
+              {movers[which].map((m) => (
+                <li key={`${which}-${m.store_product_id ?? m.name}`}>
+                  <span>{m.name}</span>
+                  <span>
+                    {m.from} → {m.to}
+                    {which === "by_pct" && m.pct_change != null
+                      ? ` (${m.pct_change}%)`
+                      : m.dollar_change != null
+                        ? ` (${m.dollar_change})`
+                        : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null,
+        )}
+      {value && (
+        <p className="hq-card__line">
+          Catalogue value {value.before} → <strong>{value.after}</strong>
+          {value.movement != null && ` (${value.movement})`}
+          {value.currency ? ` ${value.currency}` : ""}
+        </p>
+      )}
+      {preview.facts_as_of && (
+        <p className="hq-card__asof">
+          Based on market facts as of {preview.facts_as_of}
+          {preview.facts_past_freshness_bar != null &&
+            ` · ${preview.facts_past_freshness_bar} past the freshness bar`}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function RawDetails({ label, value }) {
+  if (value == null) return null;
+  return (
+    <details className="hq-raw">
+      <summary>{label}</summary>
+      <pre>{JSON.stringify(value, null, 2)}</pre>
+    </details>
+  );
+}
+
+/* One intent and, once the estate has posted it, its outcome. The
+   result payload is rendered as posted: the preview shape above for
+   dry-runs, the version + run receipt for applies, the error detail
+   for failures -- and the full payload one tap away, verbatim. */
+function IntentCard({ intent }) {
+  const result = isPlainObject(intent.result) ? intent.result : null;
+  const preview = result
+    ? isPlainObject(result.preview)
+      ? result.preview
+      : isPlainObject(result.counts)
+        ? result
+        : null
+    : null;
+  const run = result && isPlainObject(result.run) ? result.run : null;
+  const errorText = result
+    ? isPlainObject(result.error)
+      ? result.error.message || null
+      : typeof result.error === "string"
+        ? result.error
+        : null
+    : null;
+
+  return (
+    <section className="hq-card hq-intent">
+      <div className="hq-intent__head">
+        <h3>{KIND_LABELS[intent.kind] ?? intent.kind}</h3>
+        <span className={`hq-pill hq-pill--${intent.status}`}>
+          {intent.status === "pending"
+            ? "Running"
+            : intent.status === "completed"
+              ? "Done"
+              : "Failed"}
+        </span>
+      </div>
+      <p className="hq-card__sub">
+        By {intent.author} · {dateTimeLabel(intent.created_at)}
+        {intent.resolved_at &&
+          ` · finished ${dateTimeLabel(intent.resolved_at)}`}
+      </p>
+      {intent.change_note && (
+        <p className="hq-card__line">“{intent.change_note}”</p>
+      )}
+
+      {intent.status === "pending" && (
+        <p className="hq-card__line hq-intent__pending">
+          {PENDING_LINES[intent.kind] ?? "Working on it…"} Your store's
+          pricing service picks these up in turn — this page updates on
+          its own when the result lands.
+        </p>
+      )}
+
+      {intent.status === "failed" && (
+        <p className="hq-card__line hq-intent__failed">
+          {errorText ||
+            "This didn't go through — the detail your pricing service sent back is below."}
+        </p>
+      )}
+
+      {intent.status === "completed" && result?.version != null && (
+        <p className="hq-card__line">
+          Your store is now on <strong>policy version {result.version}</strong>
+          {result.from_version != null &&
+            ` (was version ${result.from_version})`}
+          .
+        </p>
+      )}
+      {run && (
+        <p className="hq-card__line">
+          Pricing run: {run.products} products, {run.decisions} decisions
+          {isPlainObject(run.holds_by_reason) &&
+            Object.keys(run.holds_by_reason).length > 0 &&
+            ` · held: ${Object.entries(run.holds_by_reason)
+              .map(([r, n]) => `${n} ${r.replaceAll("_", " ")}`)
+              .join(", ")}`}
+        </p>
+      )}
+      {preview && <Preview preview={preview} />}
+
+      <RawDetails label="Policy for this request" value={intent.candidate} />
+      <RawDetails label="Full result, as sent back" value={intent.result} />
+    </section>
+  );
+}
+
+/* Verity HQ -- Prices: the owner policy channel. The page records
+   intents (dry-run / apply / re-apply) for the store and polls for
+   the estate's outcomes; it holds no connection to the estate and
+   computes nothing about prices itself. The candidate editor works
+   on the policy body as JSON -- the estate validates it against the
+   contract and refuses anything it cannot run, in the open. */
+function HqPrices({ shop, shelfRunning }) {
+  const navigate = useNavigate();
+  const [intents, setIntents] = useState(null);
+  const [loadError, setLoadError] = useState(null);
+  const [candidateText, setCandidateText] = useState("");
+  const [note, setNote] = useState("");
+  const [formError, setFormError] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [confirmingApply, setConfirmingApply] = useState(false);
+  const [reapplyVersion, setReapplyVersion] = useState("");
+  const [reapplyNote, setReapplyNote] = useState("");
+  const [confirmingReapply, setConfirmingReapply] = useState(false);
+  const editedRef = useRef(false);
+
+  const load = useCallback(async () => {
+    const qs = shop ? `?shop=${encodeURIComponent(shop)}` : "";
+    const res = await fetch(
+      `${API_URL}/api/cost/hq/policy_intents/mine/${qs}`,
+      { credentials: "include" },
+    );
+    if (res.status === 401 || res.status === 403) {
+      navigate("/");
+      return null;
+    }
+    if (!res.ok) throw new Error(`intents ${res.status}`);
+    const body = await res.json();
+    return Array.isArray(body.intents) ? body.intents : [];
+  }, [navigate, shop]);
+
+  useEffect(() => {
+    let cancelled = false;
+    load()
+      .then((list) => {
+        if (cancelled || list === null) return;
+        setIntents(list);
+        setLoadError(null);
+        if (!editedRef.current) {
+          const seed = list.find(
+            (i) =>
+              (i.kind === "dry_run" || i.kind === "apply") &&
+              isPlainObject(i.candidate),
+          );
+          if (seed) {
+            setCandidateText(JSON.stringify(seed.candidate, null, 2));
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLoadError("Couldn't load your pricing requests. Try again in a moment.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [load]);
+
+  const hasPending = (intents ?? []).some((i) => i.status === "pending");
+  useEffect(() => {
+    if (!hasPending) return undefined;
+    const timer = setInterval(() => {
+      load()
+        .then((list) => {
+          if (list !== null) setIntents(list);
+        })
+        .catch(() => {});
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [hasPending, load]);
+
+  const createIntent = async (kind, candidate, changeNote) => {
+    setSubmitting(true);
+    setFormError(null);
+    try {
+      const qs = shop ? `?shop=${encodeURIComponent(shop)}` : "";
+      const res = await fetch(`${API_URL}/api/cost/hq/policy_intents/${qs}`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind,
+          change_note: changeNote,
+          candidate,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(body.error || `Request failed (${res.status})`);
+      }
+      setConfirmingApply(false);
+      setConfirmingReapply(false);
+      const list = await load();
+      if (list !== null) setIntents(list);
+    } catch (err) {
+      setFormError(err.message || "Couldn't record that request.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const parseCandidate = () => {
+    let parsed;
+    try {
+      parsed = JSON.parse(candidateText);
+    } catch {
+      setFormError("The policy isn't valid JSON yet — check the text and try again.");
+      return null;
+    }
+    if (!isPlainObject(parsed)) {
+      setFormError("The policy must be a JSON object.");
+      return null;
+    }
+    return parsed;
+  };
+
+  const onDryRun = () => {
+    const candidate = parseCandidate();
+    if (candidate) createIntent("dry_run", candidate, note);
+  };
+
+  const onApply = () => {
+    const candidate = parseCandidate();
+    if (candidate) createIntent("apply", candidate, note);
+  };
+
+  const knownVersions = [
+    ...new Set(
+      (intents ?? [])
+        .filter((i) => i.status === "completed" && isPlainObject(i.result))
+        .map((i) => i.result.version)
+        .filter((v) => typeof v === "number"),
+    ),
+  ].sort((a, b) => b - a);
+
+  const currentIntent = (intents ?? []).find(
+    (i) =>
+      i.status === "completed" &&
+      (i.kind === "apply" || i.kind === "reapply") &&
+      isPlainObject(i.result) &&
+      typeof i.result.version === "number",
+  );
+
+  const onReapply = () => {
+    const version = parseInt(reapplyVersion, 10);
+    if (!Number.isInteger(version) || version < 1) {
+      setFormError("Choose the version to re-apply.");
+      return;
+    }
+    createIntent("reapply", { version }, reapplyNote);
+  };
+
+  return (
+    <div className="hq-prices">
+      <p className="hq-prices__intro">
+        Your pricing policy is the set of rules your store's prices are
+        set by. Preview a change first — a preview runs the rules
+        against your catalogue and changes nothing — then apply it when
+        it looks right. Re-applying an earlier version is the rollback:
+        it lands as a new version, and history is never rewritten.
+      </p>
+      {!shelfRunning && (
+        <p className="hq-attention">
+          Shelf isn't setting prices for this store yet — requests you
+          record here will wait until it is.
+        </p>
+      )}
+      {currentIntent ? (
+        <p className="hq-card__line">
+          Your store is on <strong>policy version {currentIntent.result.version}</strong>,
+          set from HQ on {dateTimeLabel(currentIntent.resolved_at)}.
+        </p>
+      ) : (
+        <p className="hq-card__line">
+          No policy change has been made from HQ yet — your store is
+          running the policy it was set up with.
+        </p>
+      )}
+
+      <section className="hq-card hq-editor">
+        <h2>Policy</h2>
+        <p className="hq-card__sub">
+          The policy as structured data. Your pricing service validates
+          it and refuses anything it can't run — a refusal comes back
+          here with the reason.
+        </p>
+        <textarea
+          className="hq-editor__text"
+          value={candidateText}
+          rows={14}
+          spellCheck={false}
+          placeholder='{"rule": "market_fx_v2", "fx_rate": "1.43", "freshness_days": 14}'
+          onChange={(e) => {
+            editedRef.current = true;
+            setCandidateText(e.target.value);
+            setConfirmingApply(false);
+          }}
+        />
+        <label className="hq-editor__note">
+          Note for this change{" "}
+          <input
+            type="text"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Why you're making it — kept with the version"
+          />
+        </label>
+        {formError && <p className="hq__error">{formError}</p>}
+        <div className="hq-editor__actions">
+          <button
+            type="button"
+            className="hq-btn"
+            disabled={submitting}
+            onClick={onDryRun}
+          >
+            Preview this policy
+          </button>
+          {!confirmingApply ? (
+            <button
+              type="button"
+              className="hq-btn hq-btn--apply"
+              disabled={submitting}
+              onClick={() => {
+                if (parseCandidate()) setConfirmingApply(true);
+              }}
+            >
+              Apply this policy
+            </button>
+          ) : (
+            <span className="hq-editor__confirm">
+              Applying sets live prices under this policy.{" "}
+              <button
+                type="button"
+                className="hq-btn hq-btn--apply"
+                disabled={submitting}
+                onClick={onApply}
+              >
+                Confirm apply
+              </button>{" "}
+              <button
+                type="button"
+                className="hq-btn"
+                disabled={submitting}
+                onClick={() => setConfirmingApply(false)}
+              >
+                Cancel
+              </button>
+            </span>
+          )}
+        </div>
+
+        <div className="hq-editor__reapply">
+          <h3>Re-apply an earlier version</h3>
+          {knownVersions.length > 0 ? (
+            <label>
+              Version{" "}
+              <select
+                value={reapplyVersion}
+                onChange={(e) => {
+                  setReapplyVersion(e.target.value);
+                  setConfirmingReapply(false);
+                }}
+              >
+                <option value="">Choose…</option>
+                {knownVersions.map((v) => (
+                  <option key={v} value={v}>
+                    Version {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <label>
+              Version{" "}
+              <input
+                type="number"
+                min="1"
+                value={reapplyVersion}
+                onChange={(e) => {
+                  setReapplyVersion(e.target.value);
+                  setConfirmingReapply(false);
+                }}
+              />
+            </label>
+          )}
+          <label>
+            Note{" "}
+            <input
+              type="text"
+              value={reapplyNote}
+              onChange={(e) => setReapplyNote(e.target.value)}
+              placeholder="Optional — the version gets one if you leave this blank"
+            />
+          </label>
+          {!confirmingReapply ? (
+            <button
+              type="button"
+              className="hq-btn"
+              disabled={submitting}
+              onClick={() => {
+                const v = parseInt(reapplyVersion, 10);
+                if (!Number.isInteger(v) || v < 1) {
+                  setFormError("Choose the version to re-apply.");
+                  return;
+                }
+                setFormError(null);
+                setConfirmingReapply(true);
+              }}
+            >
+              Re-apply
+            </button>
+          ) : (
+            <span className="hq-editor__confirm">
+              Version {reapplyVersion} becomes the live policy again, as
+              a new version.{" "}
+              <button
+                type="button"
+                className="hq-btn hq-btn--apply"
+                disabled={submitting}
+                onClick={onReapply}
+              >
+                Confirm re-apply
+              </button>{" "}
+              <button
+                type="button"
+                className="hq-btn"
+                disabled={submitting}
+                onClick={() => setConfirmingReapply(false)}
+              >
+                Cancel
+              </button>
+            </span>
+          )}
+        </div>
+      </section>
+
+      <h2 className="hq-prices__listhead">Your requests</h2>
+      {loadError && <p className="hq__error">{loadError}</p>}
+      {intents === null && !loadError && (
+        <p className="hq__loading">Loading your pricing requests…</p>
+      )}
+      {intents !== null && intents.length === 0 && (
+        <p className="hq-card__line">
+          Nothing yet — your first preview will appear here.
+        </p>
+      )}
+      <div className="hq-intents">
+        {(intents ?? []).map((intent) => (
+          <IntentCard key={intent.id} intent={intent} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export default HqPrices;

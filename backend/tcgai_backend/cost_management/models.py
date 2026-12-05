@@ -732,3 +732,62 @@ class StoreOwner(models.Model):
 
     def __str__(self):
         return f"StoreOwner {self.user} -> {self.shop}"
+
+
+class PolicyIntent(models.Model):
+    """An owner's pricing-policy intent, recorded by HQ for the estate.
+
+    The Shelf estate's policy API stays private to the Verity host --
+    HQ gains no connection to it and it gains no inbound surface.
+    Instead the channel is store-and-forward through this table: an
+    owner (or an internal login acting for a store) records an intent
+    on the HQ Prices page; the estate's poller fetches pending intents
+    over the machine-token channel, executes each against the store's
+    Shelf estate (dry-run / apply / re-apply of a prior version), and
+    posts the outcome back. HQ renders what the estate posts --
+    previews and receipts are owner terms by construction on the
+    estate side (policy API contract section 4) and are never
+    recomputed here.
+
+    ``candidate`` is the full policy body for dry_run / apply (the
+    estate contract's section 3 shape), or, for reapply, an object
+    naming the source version ({"version": n}). ``result`` is the
+    payload the estate posts back -- a preview, an apply receipt, or
+    an error detail -- and is written exactly once: the first result
+    posted wins, so a poller re-posting after a crash can never
+    double-apply or overwrite the recorded outcome.
+    """
+
+    KIND_CHOICES = [
+        ("dry_run", "Dry run"),
+        ("apply", "Apply"),
+        ("reapply", "Re-apply"),
+    ]
+
+    STATUS_CHOICES = [
+        ("pending", "Pending"),
+        ("completed", "Completed"),
+        ("failed", "Failed"),
+    ]
+
+    shop = models.CharField(max_length=255, db_index=True)
+    kind = models.CharField(max_length=16, choices=KIND_CHOICES)
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="policy_intents",
+    )
+    change_note = models.TextField(blank=True, default="")
+    candidate = models.JSONField(default=dict)
+    status = models.CharField(
+        max_length=16, choices=STATUS_CHOICES, default="pending"
+    )
+    result = models.JSONField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+
+    def __str__(self):
+        return f"PolicyIntent #{self.pk} {self.shop} {self.kind} ({self.status})"
