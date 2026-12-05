@@ -653,3 +653,51 @@ class StorePlan(models.Model):
 
     def __str__(self):
         return f"StorePlan {self.shop} {self.plan_name} CA${self.price_cad}/{self.cadence}"
+
+
+class ProductOutcomeSnapshot(models.Model):
+    """A dated, sourced outcome measurement for one product at one store.
+
+    Pulse and Shelf outcomes are produced in the Verity catalogue /
+    pricing estate, not in this app, and this app has no live read path
+    into that estate. HQ therefore renders product outcomes from these
+    snapshot records: a publisher (a measurement job, or a person
+    recording a verified measurement) writes a snapshot carrying the
+    figures, the date they were measured (``as_of``) and where they came
+    from (``source``), and the Morning Glance renders the latest one
+    per (store, product) WITH its as-of date on the owner screen. A
+    store/product with no snapshot keeps HQ's honest "not running"
+    panel -- the endpoint never invents a figure and never presents a
+    measurement as live: the as-of date is part of the payload and the
+    rendered card.
+
+    ``metrics`` is a JSON object of owner-altitude figures only (counts
+    and percentages an owner may see). Internal numbers -- costs,
+    tokens, per-chat grades, model detail -- must never be written into
+    a snapshot; the HQ payload scan test pins the endpoint boundary.
+    """
+
+    PRODUCT_CHOICES = [
+        ("pulse", "Pulse"),
+        ("shelf", "Shelf"),
+        ("backoffice", "Backoffice"),
+    ]
+
+    shop = models.CharField(max_length=255)
+    product = models.CharField(max_length=16, choices=PRODUCT_CHOICES)
+    as_of = models.DateField()
+    source = models.CharField(max_length=512)
+    metrics = models.JSONField(default=dict)
+    recorded_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["shop", "product", "as_of"],
+                name="outcome_snapshot_shop_product_date_uniq",
+            )
+        ]
+        ordering = ["shop", "product", "-as_of"]
+
+    def __str__(self):
+        return f"ProductOutcomeSnapshot {self.shop} {self.product} as of {self.as_of}"

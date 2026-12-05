@@ -15,6 +15,16 @@ function monthLabel(yyyyMm) {
   return `${MONTH_NAMES[parseInt(m[2], 10) - 1]} ${m[1]}`;
 }
 
+function dateLabel(yyyyMmDd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(yyyyMmDd || "");
+  if (!m) return yyyyMmDd || "";
+  return `${MONTH_NAMES[parseInt(m[2], 10) - 1]} ${parseInt(m[3], 10)}, ${m[1]}`;
+}
+
+function num(n) {
+  return typeof n === "number" ? n.toLocaleString("en-CA") : n;
+}
+
 function storeName(domain) {
   if (!domain) return "Your store";
   const base = domain.replace(/\.myshopify\.com$/, "");
@@ -98,18 +108,124 @@ function ShopperCard({ panel }) {
   );
 }
 
+const PRODUCT_SUBS = {
+  Pulse: "Your catalogue, kept complete and fresh",
+  Shelf: "Your prices, set by your rules",
+  Backoffice: "The back-office work, handled",
+};
+
 function NotRunningCard({ panel }) {
   if (!panel) return null;
-  const subs = {
-    Pulse: "Your catalogue, kept complete and fresh",
-    Shelf: "Your prices, set by your rules",
-    Backoffice: "The back-office work, handled",
-  };
   return (
     <section className="hq-card">
       <h2>{panel.product}</h2>
-      <p className="hq-card__sub">{subs[panel.product] ?? ""}</p>
+      <p className="hq-card__sub">{PRODUCT_SUBS[panel.product] ?? ""}</p>
       <p className="hq-card__empty">{panel.message}</p>
+    </section>
+  );
+}
+
+/* A measured panel renders a dated ProductOutcomeSnapshot: the figures
+   are Pulse/Shelf's own measurements, always shown with the date they
+   were measured -- never as if they were live. */
+function PulseCard({ panel }) {
+  const [showDetail, setShowDetail] = useState(false);
+  if (!panel) return null;
+  if (panel.status !== "measured") return <NotRunningCard panel={panel} />;
+  const m = panel.metrics || {};
+  const games = Array.isArray(m.completeness_by_game) ? m.completeness_by_game : [];
+  return (
+    <section className="hq-card">
+      <h2>Pulse</h2>
+      <p className="hq-card__sub">{PRODUCT_SUBS.Pulse}</p>
+      {m.priced_pct != null && (
+        <p className="hq-card__line">
+          <strong>{m.priced_pct}%</strong> of your catalogue is priced
+          {m.priced_count != null && m.catalogue_total != null &&
+            ` (${num(m.priced_count)} of ${num(m.catalogue_total)} cards)`}
+        </p>
+      )}
+      {m.verified_within_7d_pct != null && (
+        <p className="hq-card__line">
+          <strong>{m.verified_within_7d_pct}%</strong> of priced cards were
+          verified in the last 7 days
+        </p>
+      )}
+      {m.pulse_matched_pct != null && (
+        <p className="hq-card__line">
+          <strong>{m.pulse_matched_pct}%</strong> of your products are
+          matched in Pulse
+          {m.products != null && ` (${num(m.products)} products)`}
+        </p>
+      )}
+      <p className="hq-card__asof">Measured {dateLabel(panel.as_of)}</p>
+      <>
+        <button
+          type="button"
+          className="hq-card__toggle"
+          onClick={() => setShowDetail((v) => !v)}
+        >
+          {showDetail ? "Hide catalogue detail" : "See catalogue detail"}
+        </button>
+        {showDetail && (
+          <div>
+            {m.not_verified_over_14d_count != null && (
+              <p className="hq-card__line">
+                {num(m.not_verified_over_14d_count)} cards haven't been
+                verified in over two weeks -- Pulse is working through
+                them.
+              </p>
+            )}
+            {games.length > 0 ? (
+              <ul className="hq-trend">
+                {games.map((g) => (
+                  <li key={g.game}>
+                    <span>{g.game}</span>
+                    <span>{g.pct}% in the catalogue, with photo</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="hq-card__line">
+                Completeness by game isn't part of this measurement yet.
+              </p>
+            )}
+          </div>
+        )}
+      </>
+    </section>
+  );
+}
+
+function ShelfCard({ panel }) {
+  if (!panel) return null;
+  if (panel.status !== "measured") return <NotRunningCard panel={panel} />;
+  const m = panel.metrics || {};
+  return (
+    <section className="hq-card">
+      <h2>Shelf</h2>
+      <p className="hq-card__sub">{PRODUCT_SUBS.Shelf}</p>
+      {m.ready_to_sell_pct != null && (
+        <p className="hq-card__line">
+          <strong>{m.ready_to_sell_pct}%</strong> of your products are
+          ready to sell
+          {m.priced_count != null && m.catalogue_products != null &&
+            ` (${num(m.priced_count)} of ${num(m.catalogue_products)} priced)`}
+        </p>
+      )}
+      {m.prices_changed_in_latest_run != null && (
+        <p className="hq-card__line">
+          <strong>{num(m.prices_changed_in_latest_run)}</strong> prices
+          updated in the latest pricing run
+        </p>
+      )}
+      {m.held_count != null && m.held_count > 0 && (
+        <p className="hq-card__line">
+          {num(m.held_count)} products held from repricing in the latest
+          run, so nothing was priced off the wrong card
+        </p>
+      )}
+      <p className="hq-card__asof">Measured {dateLabel(panel.as_of)}</p>
     </section>
   );
 }
@@ -220,8 +336,8 @@ function HqView() {
             )}
             <div className="hq-grid">
               <ShopperCard panel={data.products?.shopper} />
-              <NotRunningCard panel={data.products?.pulse} />
-              <NotRunningCard panel={data.products?.shelf} />
+              <PulseCard panel={data.products?.pulse} />
+              <ShelfCard panel={data.products?.shelf} />
               <NotRunningCard panel={data.products?.backoffice} />
             </div>
             <footer className="hq-plan">

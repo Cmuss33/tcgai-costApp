@@ -60,6 +60,7 @@
 .hq-card__line { margin: 6px 0; color: var(--dim); }
 .hq-card__line strong { color: var(--text); }
 .hq-card__empty { margin: 0; color: var(--dim); }
+.hq-card__asof { margin: 10px 0 0; color: var(--dim); font-size: 0.85em; }
 
 .hq-score { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .hq-score__value { font-size: 3rem; font-weight: 700; line-height: 1; }

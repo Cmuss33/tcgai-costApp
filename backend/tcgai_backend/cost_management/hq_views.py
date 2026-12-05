@@ -29,10 +29,12 @@ The split spec's hard rules shape every choice here:
   not api_login_or_token_required.
 - **Honesty.** A panel is real data or an honest empty state, never a
   sample figure. Shopper outcomes are real: this app holds the chats
-  and grades. Pulse, Shelf and Backoffice outcomes do NOT live in this
-  app (Pulse/Shelf data lives in the Verity catalogue/pricing estate;
-  Backoffice is parked and not running), so those panels return
-  status "not_running" with a plain message. The plan line follows the
+  and grades. Pulse and Shelf outcomes are produced in the Verity
+  catalogue/pricing estate, which this app cannot read live, so they
+  arrive as dated, sourced ProductOutcomeSnapshot records and render
+  with their as-of date; a store/product with no snapshot returns
+  status "not_running" with a plain message. Backoffice is parked and
+  not running, so its panel is always the honest empty state in v1. The plan line follows the
   same rule: it prints only from a recorded StorePlan agreement for
   that store, and a store with none recorded keeps the honest
   "not recorded" line instead of a fee the app cannot verify.
@@ -43,7 +45,7 @@ from django.http import JsonResponse
 from django.utils import timezone
 
 from .api_auth import api_login_required
-from .models import Chat, StorePlan
+from .models import Chat, ProductOutcomeSnapshot, StorePlan
 from .month_utils import (
     CONVERSATION_START_DATE,
     apply_shop_filter,
@@ -218,22 +220,57 @@ def _plan_for(shop):
     }
 
 
-def _not_running_products():
+_NOT_RUNNING_MESSAGES = {
+    "pulse": (
+        "Pulse isn't running for this store yet -- when it is, "
+        "you'll see how complete and fresh your catalogue is here."
+    ),
+    "shelf": (
+        "Shelf isn't setting prices for this store yet -- when it "
+        "is, you'll see the prices it has applied here."
+    ),
+    "backoffice": (
+        "Backoffice isn't running for this store yet -- when it is, "
+        "you'll see the work it has taken off your plate here."
+    ),
+}
+
+_PRODUCT_NAMES = {"pulse": "Pulse", "shelf": "Shelf", "backoffice": "Backoffice"}
+
+
+def _product_panel(shop, product):
+    """One non-Shopper product panel: measured snapshot or not-running.
+
+    Pulse/Shelf outcomes are produced outside this app, so they arrive
+    as dated ProductOutcomeSnapshot records; the panel renders the
+    latest one WITH its as-of date and source. No snapshot for this
+    store means the honest not-running panel -- never an invented or
+    undated figure.
+    """
+    name = _PRODUCT_NAMES[product]
+    if shop:
+        snapshot = (
+            ProductOutcomeSnapshot.objects.filter(shop=shop, product=product)
+            .order_by("-as_of", "-id")
+            .first()
+        )
+        if snapshot is not None:
+            return {
+                "product": name,
+                "status": "measured",
+                "as_of": snapshot.as_of.isoformat(),
+                "source": snapshot.source,
+                "metrics": snapshot.metrics,
+            }
+    return _not_running(name, _NOT_RUNNING_MESSAGES[product])
+
+
+def _not_running_products(shop=None):
     return {
-        "pulse": _not_running(
-            "Pulse",
-            "Pulse isn't running for this store yet -- when it is, "
-            "you'll see how complete and fresh your catalogue is here.",
-        ),
-        "shelf": _not_running(
-            "Shelf",
-            "Shelf isn't setting prices for this store yet -- when it "
-            "is, you'll see the prices it has applied here.",
-        ),
+        "pulse": _product_panel(shop, "pulse"),
+        "shelf": _product_panel(shop, "shelf"),
         "backoffice": _not_running(
-            "Backoffice",
-            "Backoffice isn't running for this store yet -- when it is, "
-            "you'll see the work it has taken off your plate here.",
+            "Backoffice", _NOT_RUNNING_MESSAGES["backoffice"]
         ),
     }
 
@@ -296,7 +333,7 @@ def morning_glance(request):
         )
 
     shopper, attention = _shopper_outcome([selected])
-    products = {"shopper": shopper, **_not_running_products()}
+    products = {"shopper": shopper, **_not_running_products(selected)}
     return JsonResponse(
         {
             "generated_at": timezone.now().isoformat(),
