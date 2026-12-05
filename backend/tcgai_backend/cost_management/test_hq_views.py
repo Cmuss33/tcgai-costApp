@@ -25,7 +25,7 @@ from django.contrib.auth.models import User
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from .models import Chat, Message, StorePlan
+from .models import Chat, Message, ProductOutcomeSnapshot, StorePlan
 
 URL = "/api/cost/hq/morning_glance/"
 SHOP_A = "shop-a.myshopify.com"
@@ -264,6 +264,82 @@ class MorningGlanceTests(TestCase):
         self.assertEqual(plan.plan_name, "Verity Shopper")
         self.assertEqual(plan.price_cad, Decimal("199.00"))
         self.assertIn("2026-11-12", plan.source)
+
+    # --- Product snapshots: measured panels carry their date ------------
+
+    def test_snapshot_panel_renders_metrics_with_as_of_and_source(self):
+        self._chat(self.this_month.replace(day=5), score=90)
+        ProductOutcomeSnapshot.objects.create(
+            shop=SHOP_A,
+            product="pulse",
+            as_of=date(2026, 12, 4),
+            source="Verity Pulse watchdog measurement, Dec 4, 2026",
+            metrics={"priced_pct": 94.0, "priced_count": 67217},
+        )
+        pulse = self._get().json()["products"]["pulse"]
+        self.assertEqual(pulse["status"], "measured")
+        self.assertEqual(pulse["as_of"], "2026-12-04")
+        self.assertEqual(
+            pulse["source"], "Verity Pulse watchdog measurement, Dec 4, 2026"
+        )
+        self.assertEqual(pulse["metrics"]["priced_pct"], 94.0)
+        # Shelf has no snapshot for this store: still honest.
+        shelf = self._get().json()["products"]["shelf"]
+        self.assertEqual(shelf["status"], "not_running")
+
+    def test_latest_snapshot_wins(self):
+        self._chat(self.this_month.replace(day=5), score=90)
+        ProductOutcomeSnapshot.objects.create(
+            shop=SHOP_A, product="shelf", as_of=date(2026, 11, 1),
+            source="Older run", metrics={"ready_to_sell_pct": 50.0},
+        )
+        ProductOutcomeSnapshot.objects.create(
+            shop=SHOP_A, product="shelf", as_of=date(2026, 12, 5),
+            source="Shelf re-price run 20261205T050201Z, Dec 5, 2026",
+            metrics={"ready_to_sell_pct": 87.8},
+        )
+        shelf = self._get().json()["products"]["shelf"]
+        self.assertEqual(shelf["as_of"], "2026-12-05")
+        self.assertEqual(shelf["metrics"]["ready_to_sell_pct"], 87.8)
+
+    def test_snapshot_for_another_store_never_leaks(self):
+        self._chat(self.this_month.replace(day=5), shop=SHOP_A, score=90)
+        self._chat(self.this_month.replace(day=5), shop=SHOP_B, score=90)
+        ProductOutcomeSnapshot.objects.create(
+            shop=SHOP_B, product="pulse", as_of=date(2026, 12, 4),
+            source="Other store's measurement", metrics={"priced_pct": 12.0},
+        )
+        payload = self._get({"shop": SHOP_A}).json()
+        self.assertEqual(payload["products"]["pulse"]["status"], "not_running")
+
+    def test_seeded_snapshots_are_the_verified_measurements(self):
+        # Migration 0037 seeds only verified measurements.
+        pvp_pulse = ProductOutcomeSnapshot.objects.get(
+            shop="pvpshoppe.myshopify.com", product="pulse"
+        )
+        self.assertEqual(pvp_pulse.as_of, date(2026, 12, 4))
+        self.assertEqual(pvp_pulse.metrics["priced_pct"], 94.0)
+        self.assertEqual(pvp_pulse.metrics["priced_count"], 67217)
+        self.assertEqual(pvp_pulse.metrics["catalogue_total"], 71520)
+        self.assertEqual(pvp_pulse.metrics["verified_within_7d_pct"], 97.8)
+        tcg_shelf = ProductOutcomeSnapshot.objects.get(
+            shop="tcg-ai.myshopify.com", product="shelf"
+        )
+        self.assertEqual(tcg_shelf.as_of, date(2026, 12, 5))
+        self.assertEqual(tcg_shelf.metrics["ready_to_sell_pct"], 87.8)
+        self.assertEqual(tcg_shelf.metrics["priced_count"], 351)
+        # No per-game completeness was seeded: the mock-up figures were
+        # illustrative, not measured.
+        self.assertNotIn("completeness_by_game", pvp_pulse.metrics)
+        # PvpShoppe has no Shelf; Backoffice runs nowhere.
+        self.assertFalse(
+            ProductOutcomeSnapshot.objects.filter(
+                shop="pvpshoppe.myshopify.com", product="shelf"
+            ).exists()
+        )
+        self.assertFalse(
+            ProductOutcomeSnapshot.objects.filter(product="backoffice").exists()
+        )
 
     # --- The boundary: no internal numbers at any depth -----------------
 
