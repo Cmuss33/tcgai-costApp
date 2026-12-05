@@ -23,17 +23,24 @@ the record in the admin if a day's figure was genuinely wrong.
 tokens, per-chat grades, model detail -- must never be published into
 a snapshot; the HQ payload scan test pins that boundary at the
 endpoint, and the discipline starts here.
+
+Validation and creation are shared with the HQ ingest endpoint
+(POST /api/cost/hq/ingest_snapshot/) via cost_management.hq_snapshots,
+so the two publishers can never drift apart: this command only parses
+its CLI arguments and translates the shared outcomes into
+CommandErrors.
 """
 
 import json
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import IntegrityError, transaction
-from django.utils import timezone
 
-from cost_management.models import ProductOutcomeSnapshot
-
-_PRODUCTS = dict(ProductOutcomeSnapshot.PRODUCT_CHOICES)
+from cost_management.hq_snapshots import (
+    PRODUCTS as _PRODUCTS,
+    SnapshotAlreadyExists,
+    SnapshotValidationError,
+    create_outcome_snapshot,
+)
 
 
 class Command(BaseCommand):
@@ -63,41 +70,27 @@ class Command(BaseCommand):
         product = options["product"]
         source = options["source"]
 
-        if product not in _PRODUCTS:
-            raise CommandError(
-                f"Unknown product '{product}'. Expected one of: "
-                + ", ".join(sorted(_PRODUCTS))
-                + "."
-            )
-
         try:
             metrics = json.loads(options["metrics"])
         except json.JSONDecodeError as exc:
             raise CommandError(f"--metrics is not valid JSON: {exc}") from exc
-        if not isinstance(metrics, dict):
-            raise CommandError(
-                "--metrics must be a JSON object of owner-altitude figures, "
-                f"got {type(metrics).__name__}."
-            )
 
-        as_of = timezone.now().date()
         try:
-            # atomic() so the uniqueness failure rolls back to a savepoint
-            # and never poisons a surrounding transaction.
-            with transaction.atomic():
-                snapshot = ProductOutcomeSnapshot.objects.create(
-                    shop=shop,
-                    product=product,
-                    as_of=as_of,
-                    source=source,
-                    metrics=metrics,
-                )
-        except IntegrityError:
+            snapshot = create_outcome_snapshot(
+                shop=shop,
+                product=product,
+                source=source,
+                metrics=metrics,
+            )
+        except SnapshotValidationError as exc:
+            raise CommandError(str(exc)) from exc
+        except SnapshotAlreadyExists as exc:
             raise CommandError(
-                f"A {product} snapshot for {shop} dated {as_of.isoformat()} "
-                "already exists. Snapshots are never edited by this command; "
-                "publish again tomorrow, or correct the existing record in "
-                "the admin if it was genuinely wrong."
+                f"A {product} snapshot for {shop} dated "
+                f"{exc.as_of.isoformat()} already exists. Snapshots are "
+                "never edited by this command; publish again tomorrow, "
+                "or correct the existing record in the admin if it was "
+                "genuinely wrong."
             ) from None
 
         self.stdout.write(

@@ -56,6 +56,7 @@ urlpatterns = [
     path('alert_rules/<int:rule_id>/', alerts_views.alert_rule_detail, name='alert_rule_detail'),
     path('alert_firings/<int:firing_id>/acknowledge/', alerts_views.alert_firing_acknowledge, name='alert_firing_acknowledge'),
     path('hq/morning_glance/', hq_views.morning_glance, name='hq_morning_glance'),
+    path('hq/ingest_snapshot/', hq_views.ingest_snapshot, name='hq_ingest_snapshot'),
     path('preferences/', alerts_views.preferences, name='preferences'),
     path('preferences/<str:key>/', alerts_views.preference_detail, name='preference_detail'),
 ]

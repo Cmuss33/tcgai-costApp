@@ -3,9 +3,12 @@
 HQ is the owner app from the HQ/Ops split spec (verity-engine
 docs/product/verity-hq-ops-split-spec-2026-12-03.md): one screen, four
 Verity products, one outcome each, readable in ten seconds. This module
-is the whole backend of that surface in v1: a single read endpoint,
+is the whole backend of that surface in v1: the read endpoint
 GET /api/cost/hq/morning_glance/, returning exactly what the glance
-renders and nothing else.
+renders and nothing else, plus the write endpoint
+POST /api/cost/hq/ingest_snapshot/, the machine-token transport by
+which Verity-estate publishers record the outcome snapshots the
+glance renders (its contract is pinned at the view below).
 
 The split spec's hard rules shape every choice here:
 
@@ -42,11 +45,20 @@ The split spec's hard rules shape every choice here:
   "not recorded" line instead of a fee the app cannot verify.
 """
 
+import json
+
 from django.db.models import Count
 from django.http import JsonResponse
 from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_http_methods
 
-from .api_auth import api_login_required
+from .api_auth import api_login_required, api_token_required
+from .hq_snapshots import (
+    SnapshotAlreadyExists,
+    SnapshotValidationError,
+    create_outcome_snapshot,
+)
 from .models import Chat, ProductOutcomeSnapshot, StorePlan
 from .month_utils import (
     CONVERSATION_START_DATE,
@@ -365,4 +377,82 @@ def morning_glance(request):
             "products": products,
             "plan": _plan_for(selected),
         }
+    )
+
+
+def _is_known_shop(shop):
+    """A store HQ already knows, per the ingest contract.
+
+    Known = the store has chat records here, a recorded StorePlan, or
+    an existing outcome snapshot. Anything else is refused: the ingest
+    endpoint must not let a typo'd or invented domain start writing
+    owner-facing numbers for a store HQ has never seen.
+    """
+    return (
+        Chat.objects.filter(shop=shop).exists()
+        or StorePlan.objects.filter(shop=shop).exists()
+        or ProductOutcomeSnapshot.objects.filter(shop=shop).exists()
+    )
+
+
+@csrf_exempt
+@api_token_required
+@require_http_methods(["POST"])
+def ingest_snapshot(request):
+    """POST /api/cost/hq/ingest_snapshot/ -- publish one outcome snapshot.
+
+    The production transport for the snapshot contract the
+    publish_outcome_snapshot command serves inside this app's own
+    environment: a Verity-estate publisher (Pulse after its daily
+    measurement, Shelf after a re-price run) posts
+    {shop, product, source, metrics} with the machine token and HQ
+    records a NEW ProductOutcomeSnapshot stamped today (UTC), which
+    the Morning Glance then serves as the latest for that store +
+    product.
+
+    Machine token ONLY (api_token_required): no session login can
+    publish the numbers an owner screen renders. Validation is the
+    command's own, via the shared create_outcome_snapshot: an unknown
+    shop, an unknown product, a missing source or non-object metrics
+    get a 400 and nothing is written; a snapshot already recorded for
+    today gets a 409 with history untouched. The response names only
+    shop, product and as_of -- no internal data crosses in either
+    direction.
+    """
+    try:
+        data = json.loads(request.body.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        data = None
+    if not isinstance(data, dict):
+        return JsonResponse(
+            {"error": "Request body must be a JSON object."}, status=400
+        )
+
+    shop = data.get("shop")
+    if not isinstance(shop, str) or not shop.strip():
+        return JsonResponse({"error": "A non-empty 'shop' is required."}, status=400)
+    shop = shop.strip()
+    if not _is_known_shop(shop):
+        return JsonResponse({"error": f"Unknown shop '{shop}'."}, status=400)
+
+    try:
+        snapshot = create_outcome_snapshot(
+            shop=shop,
+            product=data.get("product"),
+            source=data.get("source"),
+            metrics=data.get("metrics"),
+        )
+    except SnapshotValidationError as exc:
+        return JsonResponse({"error": str(exc)}, status=400)
+    except SnapshotAlreadyExists as exc:
+        return JsonResponse({"error": str(exc)}, status=409)
+
+    return JsonResponse(
+        {
+            "status": "created",
+            "shop": snapshot.shop,
+            "product": snapshot.product,
+            "as_of": snapshot.as_of.isoformat(),
+        },
+        status=201,
     )
