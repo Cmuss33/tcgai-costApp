@@ -623,3 +623,33 @@ class AnthropicCostArchiveDay(models.Model):
 
     def __str__(self):
         return f"AnthropicCostArchiveDay {self.day} {self.key_group} {self.model} ${self.billed_usd}"
+
+
+class StorePlan(models.Model):
+    """A store's Verity plan, as recorded for the Verity HQ plan line.
+
+    The HQ/Ops split spec (verity-engine
+    docs/product/verity-hq-ops-split-spec-2026-12-03.md) gives the owner
+    exactly one billing fact: the plan as one plain line. This record is
+    that line's source -- a record only, with no billing integration and
+    no charging. A row exists only where a plan has actually been agreed
+    and verified; a store with no row keeps HQ's honest "not recorded"
+    line. ``source`` names where the agreement is evidenced and
+    ``recorded_date`` when this record was made, so the line an owner
+    sees can always be traced back to the agreement behind it.
+    """
+
+    shop = models.CharField(max_length=255, unique=True)
+    plan_name = models.CharField(max_length=128)
+    price_cad = models.DecimalField(max_digits=8, decimal_places=2)
+    # Owner-terms cadence label ("month"): the line renders
+    # "CA$<price>/<cadence>".
+    cadence = models.CharField(max_length=32, default="month")
+    source = models.CharField(max_length=512)
+    recorded_date = models.DateField()
+
+    class Meta:
+        ordering = ["shop"]
+
+    def __str__(self):
+        return f"StorePlan {self.shop} {self.plan_name} CA${self.price_cad}/{self.cadence}"

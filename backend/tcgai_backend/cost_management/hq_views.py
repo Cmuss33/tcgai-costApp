@@ -33,8 +33,9 @@ The split spec's hard rules shape every choice here:
   app (Pulse/Shelf data lives in the Verity catalogue/pricing estate;
   Backoffice is parked and not running), so those panels return
   status "not_running" with a plain message. The plan line follows the
-  same rule: no plan or billing state is recorded in this app, so the
-  payload says so instead of printing a fee it cannot verify.
+  same rule: it prints only from a recorded StorePlan agreement for
+  that store, and a store with none recorded keeps the honest
+  "not recorded" line instead of a fee the app cannot verify.
 """
 
 from django.db.models import Count
@@ -42,7 +43,7 @@ from django.http import JsonResponse
 from django.utils import timezone
 
 from .api_auth import api_login_required
-from .models import Chat
+from .models import Chat, StorePlan
 from .month_utils import (
     CONVERSATION_START_DATE,
     apply_shop_filter,
@@ -189,6 +190,34 @@ _PLAN_NOT_RECORDED = {
 }
 
 
+def _plan_for(shop):
+    """The plan line for one store, from its StorePlan record.
+
+    The split spec gives the owner exactly one billing fact -- the plan
+    as one plain line -- and it prints only from a recorded, verified
+    agreement (StorePlan). A store with no record keeps the honest
+    "not recorded" line; the endpoint never invents a fee.
+    """
+    if not shop:
+        return dict(_PLAN_NOT_RECORDED)
+    plan = StorePlan.objects.filter(shop=shop).first()
+    if plan is None:
+        return dict(_PLAN_NOT_RECORDED)
+    if plan.price_cad == plan.price_cad.to_integral_value():
+        price_text = str(int(plan.price_cad))
+    else:
+        price_text = f"{plan.price_cad:.2f}"
+    return {
+        "status": "recorded",
+        "line": f"Your plan: {plan.plan_name} -- CA${price_text}/{plan.cadence}",
+        "plan_name": plan.plan_name,
+        "price_cad": str(plan.price_cad),
+        "cadence": plan.cadence,
+        "source": plan.source,
+        "recorded_date": plan.recorded_date.isoformat(),
+    }
+
+
 def _not_running_products():
     return {
         "pulse": _not_running(
@@ -236,7 +265,7 @@ def morning_glance(request):
                 "stores": stores,
                 "attention": None,
                 "products": None,
-                "plan": _PLAN_NOT_RECORDED,
+                "plan": _plan_for(None),
             }
         )
 
@@ -262,7 +291,7 @@ def morning_glance(request):
                 "stores": stores,
                 "attention": None,
                 "products": products,
-                "plan": _PLAN_NOT_RECORDED,
+                "plan": _plan_for(None),
             }
         )
 
@@ -276,6 +305,6 @@ def morning_glance(request):
             "stores": stores,
             "attention": attention,
             "products": products,
-            "plan": _PLAN_NOT_RECORDED,
+            "plan": _plan_for(selected),
         }
     )
