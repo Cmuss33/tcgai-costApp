@@ -1,0 +1,281 @@
+"""Verity HQ -- the owner-facing Morning Glance.
+
+HQ is the owner app from the HQ/Ops split spec (verity-engine
+docs/product/verity-hq-ops-split-spec-2026-12-03.md): one screen, four
+Verity products, one outcome each, readable in ten seconds. This module
+is the whole backend of that surface in v1: a single read endpoint,
+GET /api/cost/hq/morning_glance/, returning exactly what the glance
+renders and nothing else.
+
+The split spec's hard rules shape every choice here:
+
+- **Outcomes only, at owner altitude.** The Shopper panel carries the
+  accuracy headline score and its trend -- the spec's section 5 bridge:
+  the same chat-weighted mean the internal dashboard and the accuracy
+  feed compute (stats_views._eval_avg over month_utils.real_chats), so
+  HQ can never drift from the score of record. Per-chat grades, judge
+  justifications, rubric versions, grade distributions, token counts,
+  per-conversation costs and model/provider detail are Ops content and
+  are never selected, let alone returned.
+- **Isolation.** Every number is scoped to ONE store (Chat.shop). The
+  app has no owner-user concept yet, so v1 scopes at the store level
+  behind the existing session login: the store is chosen explicitly
+  (?shop=) or, when exactly one store has data, by default; with
+  several stores and no choice the endpoint returns the store list and
+  asks the UI to pick -- it never blends stores into an aggregate.
+- **Session login only.** The machine token (X-CostApp-Token) exists
+  for Verity-internal server-to-server readers (AOP). An owner surface
+  must not be reachable with it, so this view uses api_login_required,
+  not api_login_or_token_required.
+- **Honesty.** A panel is real data or an honest empty state, never a
+  sample figure. Shopper outcomes are real: this app holds the chats
+  and grades. Pulse, Shelf and Backoffice outcomes do NOT live in this
+  app (Pulse/Shelf data lives in the Verity catalogue/pricing estate;
+  Backoffice is parked and not running), so those panels return
+  status "not_running" with a plain message. The plan line follows the
+  same rule: no plan or billing state is recorded in this app, so the
+  payload says so instead of printing a fee it cannot verify.
+"""
+
+from django.db.models import Count
+from django.http import JsonResponse
+from django.utils import timezone
+
+from .api_auth import api_login_required
+from .models import Chat
+from .month_utils import (
+    CONVERSATION_START_DATE,
+    apply_shop_filter,
+    conversation_count,
+    current_month_start,
+    month_iter,
+    prev_month,
+    real_chats,
+)
+from .stats_views import ACCURACY_ATTENTION_LINE, _chat_qs, _eval_avg
+
+
+def _known_stores():
+    """Stores (Chat.shop domains) with at least one real conversation.
+
+    Unattributed rows (shop="") are not a store an owner can own, so
+    they are excluded -- the same population get_shops offers the
+    internal dashboard, minus the "Unknown" bucket.
+    """
+    rows = (
+        real_chats(Chat.objects.filter(timestamp__gte=CONVERSATION_START_DATE))
+        .exclude(shop="")
+        .values("shop")
+        .annotate(chat_count=Count("chat_id"))
+        .order_by("-chat_count", "shop")
+    )
+    return [{"shop": r["shop"], "chat_count": r["chat_count"]} for r in rows]
+
+
+def _month_scored_count(month_start, shops):
+    return (
+        _chat_qs(month_start, shops)
+        .filter(evaluation_score__isnull=False)
+        .count()
+    )
+
+
+def _shopper_outcome(shops):
+    """(panel, attention) for the Shopper product, one store only.
+
+    The panel never carries per-chat data: months are the finest grain
+    an owner sees. Attention is the glance's single gentle item, or
+    None -- at most one, by construction.
+    """
+    population = apply_shop_filter(real_chats(Chat.objects.all()), shops)
+    total_conversations = population.count()
+
+    trend = []
+    first_seen = (
+        population.filter(evaluation_score__isnull=False)
+        .order_by("timestamp")
+        .values_list("timestamp", flat=True)
+        .first()
+    )
+    if first_seen is not None:
+        first_month = first_seen.date().replace(day=1)
+        for month_start in month_iter(first_month, current_month_start()):
+            mean = _eval_avg(month_start, shops)
+            if mean is None:
+                continue
+            trend.append(
+                {
+                    "month": f"{month_start:%Y-%m}",
+                    "mean_score": mean,
+                    "scored_chats": _month_scored_count(month_start, shops),
+                }
+            )
+
+    this_month = current_month_start()
+    conversations = {
+        "this_month": conversation_count(this_month, shops),
+        "last_month": conversation_count(prev_month(this_month), shops),
+    }
+
+    if trend:
+        headline = trend[-1]
+        previous = trend[-2] if len(trend) > 1 else None
+        trend_delta = (
+            round(headline["mean_score"] - previous["mean_score"], 1)
+            if previous
+            else None
+        )
+        panel = {
+            "product": "Shopper",
+            "status": "live",
+            "headline_score": headline["mean_score"],
+            "headline_month": headline["month"],
+            "trend_delta": trend_delta,
+            "trend": trend,
+            "conversations": conversations,
+        }
+        attention = None
+        if headline["mean_score"] < ACCURACY_ATTENTION_LINE:
+            attention = {
+                "kind": "score_below_line",
+                "text": (
+                    "Your assistant's latest score is below where we "
+                    "want it -- Verity is already working on it."
+                ),
+            }
+        return panel, attention
+
+    if total_conversations:
+        panel = {
+            "product": "Shopper",
+            "status": "no_scores_yet",
+            "headline_score": None,
+            "headline_month": None,
+            "trend_delta": None,
+            "trend": [],
+            "conversations": conversations,
+            "message": (
+                "Your assistant is handling conversations -- its first "
+                "scores are on the way."
+            ),
+        }
+        attention = {
+            "kind": "scores_pending",
+            "text": "Your assistant is new here -- its first scores are on the way.",
+        }
+        return panel, attention
+
+    panel = {
+        "product": "Shopper",
+        "status": "no_data",
+        "headline_score": None,
+        "headline_month": None,
+        "trend_delta": None,
+        "trend": [],
+        "conversations": conversations,
+        "message": "No conversations yet -- when shoppers start talking to your assistant, its score will appear here.",
+    }
+    return panel, None
+
+
+def _not_running(product, message):
+    return {"product": product, "status": "not_running", "message": message}
+
+
+_PLAN_NOT_RECORDED = {
+    "status": "not_recorded",
+    "line": None,
+    "message": "Your plan isn't recorded in HQ yet.",
+}
+
+
+def _not_running_products():
+    return {
+        "pulse": _not_running(
+            "Pulse",
+            "Pulse isn't running for this store yet -- when it is, "
+            "you'll see how complete and fresh your catalogue is here.",
+        ),
+        "shelf": _not_running(
+            "Shelf",
+            "Shelf isn't setting prices for this store yet -- when it "
+            "is, you'll see the prices it has applied here.",
+        ),
+        "backoffice": _not_running(
+            "Backoffice",
+            "Backoffice isn't running for this store yet -- when it is, "
+            "you'll see the work it has taken off your plate here.",
+        ),
+    }
+
+
+@api_login_required
+def morning_glance(request):
+    """GET /api/cost/hq/morning_glance/ -- the Verity HQ home screen.
+
+    One store per glance. ?shop=<domain> selects the store; without it,
+    the single store with data is used, several stores return
+    needs_store_selection with the store list, and no stores at all
+    returns the honest all-empty glance.
+    """
+    stores = _known_stores()
+    requested = request.GET.get("shop") or None
+
+    if requested:
+        selected = requested
+    elif len(stores) == 1:
+        selected = stores[0]["shop"]
+    elif not stores:
+        selected = None
+    else:
+        return JsonResponse(
+            {
+                "generated_at": timezone.now().isoformat(),
+                "needs_store_selection": True,
+                "store": None,
+                "stores": stores,
+                "attention": None,
+                "products": None,
+                "plan": _PLAN_NOT_RECORDED,
+            }
+        )
+
+    if selected is None:
+        products = {
+            "shopper": {
+                "product": "Shopper",
+                "status": "no_data",
+                "headline_score": None,
+                "headline_month": None,
+                "trend_delta": None,
+                "trend": [],
+                "conversations": {"this_month": 0, "last_month": 0},
+                "message": "No conversations yet -- when shoppers start talking to your assistant, its score will appear here.",
+            },
+            **_not_running_products(),
+        }
+        return JsonResponse(
+            {
+                "generated_at": timezone.now().isoformat(),
+                "needs_store_selection": False,
+                "store": None,
+                "stores": stores,
+                "attention": None,
+                "products": products,
+                "plan": _PLAN_NOT_RECORDED,
+            }
+        )
+
+    shopper, attention = _shopper_outcome([selected])
+    products = {"shopper": shopper, **_not_running_products()}
+    return JsonResponse(
+        {
+            "generated_at": timezone.now().isoformat(),
+            "needs_store_selection": False,
+            "store": selected,
+            "stores": stores,
+            "attention": attention,
+            "products": products,
+            "plan": _PLAN_NOT_RECORDED,
+        }
+    )

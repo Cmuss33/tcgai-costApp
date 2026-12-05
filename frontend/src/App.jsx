@@ -5,6 +5,7 @@ import Header from './header/Header';
 import ChatSummaryView from './chatSummary/ChatSummaryView';
 import HomeView from './home/HomeView';
 import RevenueOrdersView from './revenue/RevenueOrdersView';
+import HqView from './hq/HqView';
 import AlertsView from './alerts/AlertsView';
 import Login from './login/login';
 
@@ -31,6 +32,7 @@ function AppRoutes() {
       <Route path="/chats" element={<ChatSummaryView />} />
       <Route path="/revenue" element={<RevenueOrdersView />} />
       <Route path="/alerts" element={<AlertsView />} />
+      <Route path="/hq" element={<HqView />} />
     </Routes>
   );
 }

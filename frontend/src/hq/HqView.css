@@ -1,0 +1,84 @@
+/* Verity HQ -- Morning Glance. Same dark palette family as the internal
+   dashboard (.cr in HomeView.css), scoped under .hq so the owner surface
+   carries no internal-screen styling with it. */
+.hq {
+  --bg: #0a0c16;
+  --panel: #141726;
+  --edge: #2c3348;
+  --text: #f0f2f9;
+  --dim: #a2a9bd;
+  --good: #2fe0a6;
+  --bad: #ff6b8f;
+  --gentle: #ffb62e;
+  --font-b: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  color-scheme: dark;
+  min-height: 100vh;
+  color: var(--text);
+  font-family: var(--font-b);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  background:
+    radial-gradient(1100px 420px at 15% -120px, rgba(106, 155, 255, 0.16), transparent 70%),
+    var(--bg);
+  background-attachment: fixed;
+}
+.hq *, .hq *::before, .hq *::after { box-sizing: border-box; }
+
+.hq__wrap { width: min(1140px, 94vw); margin: 0 auto; padding: 30px 0 90px; }
+
+.hq__top {
+  display: flex; align-items: flex-end; justify-content: space-between;
+  gap: 20px; flex-wrap: wrap;
+  padding-bottom: 22px; margin-bottom: 24px; border-bottom: 1px solid var(--edge);
+}
+.hq__top h1 { margin: 0; font-size: 2rem; line-height: 1.2; }
+.hq__date { margin: 4px 0 0; color: var(--dim); }
+.hq__picker { color: var(--dim); font-size: 0.95rem; }
+.hq__picker select {
+  margin-left: 6px; padding: 6px 10px; border-radius: 8px;
+  background: var(--panel); color: var(--text); border: 1px solid var(--edge);
+}
+
+.hq-attention {
+  border: 1px solid var(--gentle); border-radius: 12px;
+  padding: 12px 16px; margin: 0 0 24px;
+  background: rgba(255, 182, 46, 0.08); color: var(--text);
+}
+
+.hq-grid {
+  display: grid; gap: 20px;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+}
+
+.hq-card {
+  background: var(--panel); border: 1px solid var(--edge);
+  border-radius: 16px; padding: 22px;
+}
+.hq-card h2 { margin: 0; font-size: 1.25rem; }
+.hq-card__sub { margin: 2px 0 16px; color: var(--dim); font-size: 0.92rem; }
+.hq-card__line { margin: 6px 0; color: var(--dim); }
+.hq-card__line strong { color: var(--text); }
+.hq-card__empty { margin: 0; color: var(--dim); }
+
+.hq-score { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.hq-score__value { font-size: 3rem; font-weight: 700; line-height: 1; }
+.hq-score__of { color: var(--dim); }
+.hq-score__delta { font-size: 0.9rem; color: var(--dim); }
+.hq-score__delta--up { color: var(--good); }
+.hq-score__delta--down { color: var(--bad); }
+
+.hq-card__toggle {
+  margin-top: 12px; padding: 0; background: none; border: none;
+  color: #6a9bff; font: inherit; cursor: pointer; text-decoration: underline;
+}
+.hq-trend { list-style: none; margin: 12px 0 0; padding: 0; }
+.hq-trend li {
+  display: flex; justify-content: space-between; gap: 12px;
+  padding: 6px 0; border-top: 1px solid var(--edge); color: var(--dim);
+}
+.hq-trend li span:last-child { color: var(--text); }
+
+.hq-plan { margin-top: 28px; color: var(--dim); font-size: 0.95rem; }
+.hq__pick, .hq__loading { color: var(--dim); }
+.hq__error { color: var(--bad); }
