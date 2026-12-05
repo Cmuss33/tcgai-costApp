@@ -1,0 +1,231 @@
+"""Tests for GET /api/cost/hq/morning_glance/ -- Verity HQ v1.
+
+The HQ/Ops split spec (verity-engine, 2026-12-03) makes this endpoint a
+security boundary, not just a new screen, so the tests pin the boundary
+as much as the numbers:
+
+- session login only -- the machine token that AOP uses on internal
+  feeds must NOT open the owner surface;
+- one store per glance, scoped at the store level (the app has no
+  owner-user concept yet): another store's chats never move this
+  store's headline, and several stores with no selection never blend;
+- the Shopper headline is the score of record's own formula (the
+  chat-weighted mean over the real-chat population), so probe/test
+  traffic cannot move it;
+- no internal number crosses: the payload carries no cost, token,
+  model/provider, per-chat or grading-internals keys at any depth;
+- products with no data source in this app (Pulse, Shelf, Backoffice)
+  and the plan line report honest empty states, never sample figures.
+"""
+
+from datetime import timedelta
+
+from django.contrib.auth.models import User
+from django.test import TestCase, override_settings
+from django.utils import timezone
+
+from .models import Chat, Message
+
+URL = "/api/cost/hq/morning_glance/"
+SHOP_A = "shop-a.myshopify.com"
+SHOP_B = "shop-b.myshopify.com"
+
+FORBIDDEN_KEY_PARTS = (
+    "cost",
+    "token",
+    "model",
+    "provider",
+    "justification",
+    "rubric",
+    "chat_id",
+    "samples",
+    "evidence",
+    "intent",
+)
+
+
+def _all_keys(node):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            yield key
+            yield from _all_keys(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _all_keys(item)
+
+
+class MorningGlanceTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username="owner", password="pw")
+        first = timezone.now().replace(day=1, hour=12, minute=0, second=0, microsecond=0)
+        self.this_month = first
+        self.prev_month = (first - timedelta(days=2)).replace(day=1)
+        self.two_months_ago = (self.prev_month - timedelta(days=2)).replace(day=1)
+        self._n = 0
+
+    def _chat(self, when, shop=SHOP_A, score=None, with_message=True, **kwargs):
+        self._n += 1
+        chat = Chat.objects.create(
+            chat_id=kwargs.pop("chat_id", f"hq-{self._n}"),
+            model="claude-sonnet-5",
+            shop=shop,
+            evaluation_score=score,
+            evaluation_rubric_version="v5" if score is not None else None,
+            **kwargs,
+        )
+        if with_message:
+            Message.objects.create(
+                chat=chat, content="hi", llm_formatted_message="{}",
+                returned_content="hello", llm_formatted_returned_message="{}",
+                tokens_in=0, tokens_out=0, model="claude-sonnet-5",
+            )
+        Chat.objects.filter(pk=chat.pk).update(timestamp=when)
+        return chat
+
+    def _get(self, params=None):
+        self.client.force_login(self.user)
+        return self.client.get(URL, params or {})
+
+    # --- Auth: session only -------------------------------------------
+
+    def test_requires_login(self):
+        resp = self.client.get(URL)
+        self.assertEqual(resp.status_code, 401)
+        self.assertEqual(resp.json(), {"error": "unauthenticated"})
+
+    @override_settings(COSTAPP_API_TOKEN="hq-test-machine-token")
+    def test_machine_token_does_not_open_owner_surface(self):
+        resp = self.client.get(URL, HTTP_X_COSTAPP_TOKEN="hq-test-machine-token")
+        self.assertEqual(resp.status_code, 401)
+        self.assertEqual(resp.json(), {"error": "unauthenticated"})
+
+    # --- Shopper headline: real data, score-of-record formula ---------
+
+    def test_single_store_is_auto_selected_with_real_headline(self):
+        self._chat(self.two_months_ago.replace(day=5), score=80)
+        self._chat(self.prev_month.replace(day=5), score=90)
+        self._chat(self.prev_month.replace(day=6), score=70)
+        self._chat(self.this_month.replace(day=5), score=100)
+        self._chat(self.this_month.replace(day=6), score=None)  # unscored
+
+        payload = self._get().json()
+        self.assertFalse(payload["needs_store_selection"])
+        self.assertEqual(payload["store"], SHOP_A)
+
+        shopper = payload["products"]["shopper"]
+        self.assertEqual(shopper["status"], "live")
+        # Headline = latest scored month (this month): one scored chat.
+        self.assertEqual(shopper["headline_score"], 100.0)
+        self.assertEqual(shopper["headline_month"], f"{self.this_month:%Y-%m}")
+        # Trend delta vs previous scored month (mean of 90 and 70 = 80).
+        self.assertEqual(shopper["trend_delta"], 20.0)
+        self.assertEqual(
+            [(t["month"], t["mean_score"], t["scored_chats"]) for t in shopper["trend"]],
+            [
+                (f"{self.two_months_ago:%Y-%m}", 80.0, 1),
+                (f"{self.prev_month:%Y-%m}", 80.0, 2),
+                (f"{self.this_month:%Y-%m}", 100.0, 1),
+            ],
+        )
+        # Conversations handled counts real chats, scored or not.
+        self.assertEqual(shopper["conversations"], {"this_month": 2, "last_month": 2})
+        self.assertIsNone(payload["attention"])
+
+    def test_probe_and_empty_rows_never_move_the_headline(self):
+        self._chat(self.this_month.replace(day=5), score=90)
+        self._chat(self.this_month.replace(day=6), score=10, is_probe=True)
+        self._chat(self.this_month.replace(day=7), score=10, with_message=False)
+        self._chat(self.this_month.replace(day=8), score=10, chat_id="diagnostic-test-1")
+
+        shopper = self._get().json()["products"]["shopper"]
+        self.assertEqual(shopper["headline_score"], 90.0)
+        self.assertEqual(shopper["conversations"]["this_month"], 1)
+
+    def test_below_line_headline_raises_exactly_one_gentle_attention(self):
+        self._chat(self.this_month.replace(day=5), score=50)
+        self._chat(self.this_month.replace(day=6), score=60)
+
+        payload = self._get().json()
+        self.assertEqual(payload["products"]["shopper"]["headline_score"], 55.0)
+        self.assertIsNotNone(payload["attention"])
+        self.assertEqual(payload["attention"]["kind"], "score_below_line")
+        # The attention item is a single object, never a list of nags.
+        self.assertIsInstance(payload["attention"], dict)
+
+    # --- Store scoping --------------------------------------------------
+
+    def test_two_stores_require_selection_and_never_blend(self):
+        self._chat(self.this_month.replace(day=5), shop=SHOP_A, score=100)
+        self._chat(self.this_month.replace(day=5), shop=SHOP_B, score=20)
+
+        payload = self._get().json()
+        self.assertTrue(payload["needs_store_selection"])
+        self.assertIsNone(payload["products"])
+        self.assertEqual(
+            {s["shop"] for s in payload["stores"]}, {SHOP_A, SHOP_B}
+        )
+
+        scoped = self._get({"shop": SHOP_B}).json()
+        self.assertEqual(scoped["store"], SHOP_B)
+        self.assertEqual(scoped["products"]["shopper"]["headline_score"], 20.0)
+
+    def test_unattributed_rows_are_not_a_store(self):
+        self._chat(self.this_month.replace(day=5), shop="", score=100)
+        self._chat(self.this_month.replace(day=5), shop=SHOP_A, score=80)
+
+        payload = self._get().json()
+        self.assertEqual(payload["store"], SHOP_A)
+        self.assertEqual([s["shop"] for s in payload["stores"]], [SHOP_A])
+        self.assertEqual(payload["products"]["shopper"]["headline_score"], 80.0)
+
+    # --- Honest empty states -------------------------------------------
+
+    def test_store_with_no_data_gets_honest_empty_states(self):
+        payload = self._get({"shop": "not-opened.myshopify.com"}).json()
+        shopper = payload["products"]["shopper"]
+        self.assertEqual(shopper["status"], "no_data")
+        self.assertIsNone(shopper["headline_score"])
+        self.assertEqual(shopper["trend"], [])
+        self.assertIsNone(payload["attention"])
+        for product in ("pulse", "shelf", "backoffice"):
+            panel = payload["products"][product]
+            self.assertEqual(panel["status"], "not_running")
+            self.assertTrue(panel["message"])
+        self.assertEqual(payload["plan"]["status"], "not_recorded")
+        self.assertIsNone(payload["plan"]["line"])
+
+    def test_no_stores_at_all_still_renders_the_glance(self):
+        payload = self._get().json()
+        self.assertFalse(payload["needs_store_selection"])
+        self.assertIsNone(payload["store"])
+        self.assertEqual(payload["stores"], [])
+        self.assertEqual(payload["products"]["shopper"]["status"], "no_data")
+        self.assertEqual(payload["products"]["pulse"]["status"], "not_running")
+
+    def test_chats_without_scores_report_scores_pending(self):
+        self._chat(self.this_month.replace(day=5), score=None)
+        payload = self._get().json()
+        shopper = payload["products"]["shopper"]
+        self.assertEqual(shopper["status"], "no_scores_yet")
+        self.assertIsNone(shopper["headline_score"])
+        self.assertEqual(shopper["conversations"]["this_month"], 1)
+        self.assertEqual(payload["attention"]["kind"], "scores_pending")
+
+    def test_pulse_shelf_backoffice_are_never_invented(self):
+        self._chat(self.this_month.replace(day=5), score=95)
+        products = self._get().json()["products"]
+        for product in ("pulse", "shelf", "backoffice"):
+            self.assertEqual(products[product]["status"], "not_running")
+            self.assertNotIn("headline_score", products[product])
+
+    # --- The boundary: no internal numbers at any depth -----------------
+
+    def test_payload_carries_no_internal_numbers(self):
+        self._chat(self.this_month.replace(day=5), score=95)
+        self._chat(self.prev_month.replace(day=5), shop=SHOP_B, score=30)
+        payload = self._get({"shop": SHOP_A}).json()
+        for key in _all_keys(payload):
+            for part in FORBIDDEN_KEY_PARTS:
+                self.assertNotIn(
+                    part, key.lower(), f"internal key leaked into HQ payload: {key}"
+                )

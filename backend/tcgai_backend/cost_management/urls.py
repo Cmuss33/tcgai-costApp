@@ -7,6 +7,7 @@ from . import sso
 from . import verdicts
 from . import alerts_views
 from . import budget_audit
+from . import hq_views
 
 urlpatterns = [
     path('sso_login/', sso.sso_login, name='sso_login'),
@@ -54,6 +55,7 @@ urlpatterns = [
     path('alert_rules/', alerts_views.alert_rules, name='alert_rules'),
     path('alert_rules/<int:rule_id>/', alerts_views.alert_rule_detail, name='alert_rule_detail'),
     path('alert_firings/<int:firing_id>/acknowledge/', alerts_views.alert_firing_acknowledge, name='alert_firing_acknowledge'),
+    path('hq/morning_glance/', hq_views.morning_glance, name='hq_morning_glance'),
     path('preferences/', alerts_views.preferences, name='preferences'),
     path('preferences/<str:key>/', alerts_views.preference_detail, name='preference_detail'),
 ]
