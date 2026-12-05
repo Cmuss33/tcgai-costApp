@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 
 class Cost(models.Model):
@@ -701,3 +702,33 @@ class ProductOutcomeSnapshot(models.Model):
 
     def __str__(self):
         return f"ProductOutcomeSnapshot {self.shop} {self.product} as of {self.as_of}"
+
+
+class StoreOwner(models.Model):
+    """An owner login account, bound to exactly one store.
+
+    The HQ/Ops split gives each owner a view of their own store only.
+    A user with a StoreOwner row is an owner account: on the HQ surface
+    it is flattened to its store -- no store picker, and a ?shop=
+    naming another store is ignored in favour of its own. A user with
+    no StoreOwner row is an internal (Verity) login and keeps the
+    all-stores behaviour. The mapping is the whole mechanism: creating
+    the row is what makes an account an owner account, and provisioning
+    goes through the create_store_owner management command so an
+    account can be prepared with an unusable password until the owner
+    is handed real credentials.
+    """
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="store_owner",
+    )
+    shop = models.CharField(max_length=255, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["shop"]
+
+    def __str__(self):
+        return f"StoreOwner {self.user} -> {self.shop}"

@@ -17,12 +17,14 @@ The split spec's hard rules shape every choice here:
   justifications, rubric versions, grade distributions, token counts,
   per-conversation costs and model/provider detail are Ops content and
   are never selected, let alone returned.
-- **Isolation.** Every number is scoped to ONE store (Chat.shop). The
-  app has no owner-user concept yet, so v1 scopes at the store level
-  behind the existing session login: the store is chosen explicitly
-  (?shop=) or, when exactly one store has data, by default; with
-  several stores and no choice the endpoint returns the store list and
-  asks the UI to pick -- it never blends stores into an aggregate.
+- **Isolation.** Every number is scoped to ONE store (Chat.shop).
+  Internal logins choose the store explicitly (?shop=) or, when
+  exactly one store has data, by default; with several stores and no
+  choice the endpoint returns the store list and asks the UI to pick
+  -- it never blends stores into an aggregate. An owner account (a
+  user with a StoreOwner mapping) is bound to exactly one store: it
+  gets that store's glance, its payload's store list contains only
+  that store, and a ?shop= naming another store is ignored.
 - **Session login only.** The machine token (X-CostApp-Token) exists
   for Verity-internal server-to-server readers (AOP). An owner surface
   must not be reachable with it, so this view uses api_login_required,
@@ -275,6 +277,18 @@ def _not_running_products(shop=None):
     }
 
 
+def _owner_shop(request):
+    """The store an owner account is bound to, or None for internal logins.
+
+    A StoreOwner row is what makes a login an owner account (see the
+    model). Owner accounts are flattened to their store on this
+    surface: no picker, and a ?shop= naming another store never takes
+    effect.
+    """
+    owner = getattr(request.user, "store_owner", None)
+    return owner.shop if owner is not None else None
+
+
 @api_login_required
 def morning_glance(request):
     """GET /api/cost/hq/morning_glance/ -- the Verity HQ home screen.
@@ -282,10 +296,17 @@ def morning_glance(request):
     One store per glance. ?shop=<domain> selects the store; without it,
     the single store with data is used, several stores return
     needs_store_selection with the store list, and no stores at all
-    returns the honest all-empty glance.
+    returns the honest all-empty glance. An owner account (StoreOwner)
+    skips all of that: it is bound to its store, and the store list in
+    its payload contains only that store.
     """
     stores = _known_stores()
     requested = request.GET.get("shop") or None
+
+    owner_shop = _owner_shop(request)
+    if owner_shop:
+        requested = owner_shop
+        stores = [s for s in stores if s["shop"] == owner_shop]
 
     if requested:
         selected = requested

@@ -1,7 +1,13 @@
 from django.conf import settings
 from django.contrib import admin, messages
 
-from .models import Chat, CostMethodologyChange, ProductOutcomeSnapshot, StorePlan
+from .models import (
+    Chat,
+    CostMethodologyChange,
+    ProductOutcomeSnapshot,
+    StoreOwner,
+    StorePlan,
+)
 from .month_utils import CONVERSATION_START_DATE
 
 
@@ -82,6 +88,14 @@ class ChatAdmin(admin.ModelAdmin):
             f"Attributed {updated} chat(s) to {production_shops[0]}.",
             level=messages.SUCCESS,
         )
+
+
+@admin.register(StoreOwner)
+class StoreOwnerAdmin(admin.ModelAdmin):
+    list_display = ("user", "shop", "created_at")
+    list_filter = ("shop",)
+    search_fields = ("user__username", "shop")
+    ordering = ("shop",)
 
 
 @admin.register(ProductOutcomeSnapshot)
