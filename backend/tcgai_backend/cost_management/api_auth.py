@@ -23,6 +23,38 @@ def api_login_required(view_func):
     return wrapper
 
 
+def api_token_required(view_func):
+    """The machine token (``X-CostApp-Token`` header) and NOTHING else.
+
+    For machine-to-machine write endpoints whose caller is a service,
+    not a person: POST /api/cost/hq/ingest_snapshot/ is the one user
+    today (Verity-estate publishers posting outcome snapshots). Unlike
+    api_login_or_token_required this decorator admits no session login
+    -- a person's browser session must never be able to publish the
+    numbers that person's own HQ screen renders -- and it is not
+    GET-only. The token is honoured only while ``COSTAPP_API_TOKEN``
+    is set (unset/empty disables it entirely) and compared in constant
+    time. A missing or wrong token gets the exact 401 the login path
+    returns -- the response never hints at which credential failed.
+    """
+
+    @wraps(view_func)
+    def wrapper(request, *args, **kwargs):
+        expected = getattr(settings, "COSTAPP_API_TOKEN", "") or ""
+        provided = request.headers.get("X-CostApp-Token") or ""
+        if (
+            expected
+            and provided
+            and hmac.compare_digest(
+                provided.encode("utf-8"), expected.encode("utf-8")
+            )
+        ):
+            return view_func(request, *args, **kwargs)
+        return JsonResponse({"error": "unauthenticated"}, status=401)
+
+    return wrapper
+
+
 def api_login_or_token_required(view_func):
     """Session login OR the machine token (``X-CostApp-Token`` header).
 
