@@ -138,6 +138,12 @@ function PulseCard({ panel }) {
   if (!panel) return null;
   if (panel.status !== "measured") return <NotRunningCard panel={panel} />;
   const m = panel.metrics || {};
+  /* The estate publisher posts the overlay spellings (matched_pct /
+     products_total); the original overlay snapshot used
+     pulse_matched_pct / products. Read both, the spec spelling
+     first -- the same both-spellings rule as Shelf outcomes. */
+  const matchedPct = m.pulse_matched_pct ?? m.matched_pct;
+  const productCount = m.products ?? m.products_total;
   const games = Array.isArray(m.completeness_by_game) ? m.completeness_by_game : [];
   return (
     <section className="hq-card">
@@ -156,11 +162,11 @@ function PulseCard({ panel }) {
           verified in the last 7 days
         </p>
       )}
-      {m.pulse_matched_pct != null && (
+      {matchedPct != null && (
         <p className="hq-card__line">
-          <strong>{pct(m.pulse_matched_pct)}%</strong> of your products are
+          <strong>{pct(matchedPct)}%</strong> of your products are
           matched in Pulse
-          {m.products != null && ` (${num(m.products)} products)`}
+          {productCount != null && ` (${num(productCount)} products)`}
         </p>
       )}
       <p className="hq-card__asof">Measured {dateLabel(panel.as_of)}</p>
