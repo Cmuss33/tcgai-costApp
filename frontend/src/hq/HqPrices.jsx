@@ -348,9 +348,12 @@ const PENDING_COUNT_LINE =
 
 /* Pricing coverage: why some catalogue cards have no price yet. The
    score is the share of trust-eligible cards that are priced --
-   eligible means a market source exists for the printing. Printings
-   no source has ever priced sit outside the score entirely, in
-   their own section; they are not a failure inside it. Every figure
+   eligible means the printing can be priced with confidence: a
+   market source exists for it AND its exact variant is matched.
+   Printings no source has ever priced, and printings whose market
+   price is seen but not yet matched to the exact variant, both sit
+   outside the score entirely, each in its own section; they are not
+   failures inside it. Every figure
    comes from this store's newest Pulse snapshot, rendered as
    published with its date. Until the snapshot carries the
    no-market-source count, no percentage score is shown at all: the
@@ -375,9 +378,13 @@ function PricingCoverage({ pulsePanel, shelfPanel }) {
     typeof pm?.unpriced_no_market_count === "number"
       ? pm.unpriced_no_market_count
       : null;
+  const variantUnmatched =
+    typeof pm?.unpriced_variant_unmatched_count === "number"
+      ? pm.unpriced_variant_unmatched_count
+      : null;
   const eligible =
     noMarket !== null && catalogueTotal !== null
-      ? catalogueTotal - noMarket
+      ? catalogueTotal - noMarket - (variantUnmatched ?? 0)
       : null;
   const scorePct =
     eligible !== null && eligible > 0 && pricedCount !== null
@@ -418,8 +425,9 @@ function PricingCoverage({ pulsePanel, shelfPanel }) {
       {scorePct !== null ? (
         <>
           <p className="hq-card__line">
-            <strong>{pct(scorePct)}%</strong> of cards with a market
-            source are priced ({num(pricedCount)} of {num(eligible)})
+            <strong>{pct(scorePct)}%</strong> of cards that can be
+            priced with confidence are priced ({num(pricedCount)} of
+            {num(eligible)})
           </p>
           <p className="hq-card__asof">
             That's {num(pricedCount)} of all {num(catalogueTotal)} known
@@ -448,6 +456,22 @@ function PricingCoverage({ pulsePanel, shelfPanel }) {
         </p>
       ) : (
         <p className="hq-card__line">{PENDING_COUNT_LINE}</p>
+      )}
+      {noMarket !== null && (
+        <>
+          <h3>Not matched to the exact variant yet</h3>
+          {variantUnmatched !== null ? (
+            <p className="hq-card__line">
+              <strong>{num(variantUnmatched)}</strong> cards where we
+              can see a market price but haven't matched it to the exact
+              variant yet — pricing the wrong variant would misprice
+              the card, so these wait for matching. They sit outside the
+              score above too.
+            </p>
+          ) : (
+            <p className="hq-card__line">{PENDING_COUNT_LINE}</p>
+          )}
+        </>
       )}
       {(typeof stale === "number" || gateCounted) && (
         <>
