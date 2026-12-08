@@ -343,13 +343,185 @@ function ShelfOutcomes({ panel }) {
   );
 }
 
+const PENDING_COUNT_LINE =
+  "We're still learning to count this one — no estimate shown.";
+
+/* Pricing coverage: why some catalogue cards have no price yet. The
+   score is the share of trust-eligible cards that are priced --
+   eligible means a market source exists for the printing. Printings
+   no source has ever priced sit outside the score entirely, in
+   their own section; they are not a failure inside it. Every figure
+   comes from this store's newest Pulse snapshot, rendered as
+   published with its date. Until the snapshot carries the
+   no-market-source count, no percentage score is shown at all: the
+   priced count stands plainly, and the score lights up when the
+   enriched snapshot lands. Held price moves belong to the
+   re-check story -- the gate holds candidate moves on cards that
+   are already priced, which keep their last verified price -- never
+   to the unpriced count. The foot splits the work the way the owner
+   experiences it: sourcing and re-checking are Verity's, and the
+   only part that can need the owner is their own store's held
+   products (the Shelf snapshot). */
+function PricingCoverage({ pulsePanel, shelfPanel }) {
+  const pm =
+    pulsePanel?.status === "measured" && isPlainObject(pulsePanel.metrics)
+      ? pulsePanel.metrics
+      : null;
+  const pricedCount =
+    typeof pm?.priced_count === "number" ? pm.priced_count : null;
+  const catalogueTotal =
+    typeof pm?.catalogue_total === "number" ? pm.catalogue_total : null;
+  const noMarket =
+    typeof pm?.unpriced_no_market_count === "number"
+      ? pm.unpriced_no_market_count
+      : null;
+  const eligible =
+    noMarket !== null && catalogueTotal !== null
+      ? catalogueTotal - noMarket
+      : null;
+  const scorePct =
+    eligible !== null && eligible > 0 && pricedCount !== null
+      ? (pricedCount / eligible) * 100
+      : null;
+
+  const stale = pm?.not_verified_over_14d_count;
+  const gateHeld = pm?.gate_moves_held;
+  const gateConfirmed = pm?.gate_moves_confirmed;
+  const gateCounted =
+    typeof gateHeld === "number" || typeof gateConfirmed === "number";
+  let gateCounts = "";
+  if (typeof gateHeld === "number") {
+    gateCounts += ` ${num(gateHeld)} price moves are being re-checked right now`;
+  }
+  if (typeof gateConfirmed === "number") {
+    gateCounts += `${typeof gateHeld === "number" ? "; " : " "}${num(gateConfirmed)} checked out and landed`;
+  }
+  if (gateCounts) gateCounts += ".";
+
+  const sm =
+    shelfPanel?.status === "measured" && isPlainObject(shelfPanel.metrics)
+      ? shelfPanel.metrics
+      : null;
+  const shelfHolds = sm && Array.isArray(sm.holds) ? sm.holds : [];
+  const heldCount = sm?.held_count;
+  const hasHolds =
+    (typeof heldCount === "number" && heldCount > 0) ||
+    shelfHolds.length > 0;
+  const shownShelfHolds = shelfHolds.slice(0, HOLDS_DISPLAY_CAP);
+
+  return (
+    <section className="hq-card hq-coverage">
+      <h2>Why isn't everything priced?</h2>
+      <p className="hq-card__sub">
+        The cards still waiting for a price — and whose job each one is
+      </p>
+      {scorePct !== null ? (
+        <>
+          <p className="hq-card__line">
+            <strong>{pct(scorePct)}%</strong> of cards with a market
+            source are priced ({num(pricedCount)} of {num(eligible)})
+          </p>
+          <p className="hq-card__asof">
+            That's {num(pricedCount)} of all {num(catalogueTotal)} known
+            printings.
+          </p>
+        </>
+      ) : pricedCount !== null ? (
+        <p className="hq-card__line">
+          <strong>{num(pricedCount)}</strong> cards priced
+        </p>
+      ) : (
+        <p className="hq-card__empty">
+          {pulsePanel?.status === "measured"
+            ? "This measurement doesn't include catalogue pricing counts yet — when it does, they'll appear here with the date they were taken. Nothing here is borrowed from another store."
+            : (pulsePanel?.message ??
+              "Catalogue pricing hasn't been measured for your store yet.")}
+        </p>
+      )}
+      <h3>No market source yet</h3>
+      {noMarket !== null ? (
+        <p className="hq-card__line">
+          <strong>{num(noMarket)}</strong> known printings have no
+          market source yet — no source we read has ever priced them, so
+          there's nothing to price them from. They sit outside the score
+          above, not as a failure inside it.
+        </p>
+      ) : (
+        <p className="hq-card__line">{PENDING_COUNT_LINE}</p>
+      )}
+      {(typeof stale === "number" || gateCounted) && (
+        <>
+          <h3>Priced, but being re-checked</h3>
+          {typeof stale === "number" && (
+            <p className="hq-card__line">
+              <strong>{num(stale)}</strong> priced cards haven't been
+              verified in over two weeks. They're priced at their last
+              verified price.
+            </p>
+          )}
+          <p className="hq-card__line">
+            New prices that jump are held and re-checked before they
+            land — most turn out to be a foil and a non-foil mixed up.
+            {gateCounts}
+          </p>
+        </>
+      )}
+      {pulsePanel?.status === "measured" && pulsePanel.as_of && (
+        <p className="hq-card__asof">Measured {dateLabel(pulsePanel.as_of)}</p>
+      )}
+      <h3>Verity is on it</h3>
+      <p className="hq-card__line">
+        Finding market sources for the printings nobody prices yet, and
+        re-checking held price moves before they land — that's Verity's
+        work, and it needs nothing from you.
+      </p>
+      <h3>Needs you</h3>
+      {hasHolds ? (
+        <>
+          {typeof heldCount === "number" && heldCount > 0 && (
+            <p className="hq-card__line">
+              {num(heldCount)} products in your store are held from
+              repricing:
+            </p>
+          )}
+          {shelfHolds.length > 0 && (
+            <>
+              <ul className="hq-trend">
+                {shownShelfHolds.map((h, i) => (
+                  <li key={i}>
+                    <span>{isPlainObject(h) ? h.item : String(h)}</span>
+                    <span>{isPlainObject(h) ? h.reason : ""}</span>
+                  </li>
+                ))}
+              </ul>
+              {shelfHolds.length > shownShelfHolds.length && (
+                <p className="hq-card__line">
+                  and {num(shelfHolds.length - shownShelfHolds.length)} more
+                </p>
+              )}
+            </>
+          )}
+          <p className="hq-card__line">
+            For any of these, you can pin your own price in{" "}
+            <a href="#hq-policy-editor">your pricing policy</a>, or leave
+            it held — a held card stays at its current price rather than
+            being priced off the wrong card.
+          </p>
+        </>
+      ) : (
+        <p className="hq-card__line">Nothing needs you right now.</p>
+      )}
+    </section>
+  );
+}
+
 /* Verity HQ -- Prices: the owner policy channel. The page records
    intents (dry-run / apply / re-apply) for the store and polls for
    the estate's outcomes; it holds no connection to the estate and
    computes nothing about prices itself. The candidate editor works
    on the policy body as JSON -- the estate validates it against the
    contract and refuses anything it cannot run, in the open. */
-function HqPrices({ shop, shelfRunning, shelfPanel }) {
+function HqPrices({ shop, shelfRunning, shelfPanel, pulsePanel }) {
   const navigate = useNavigate();
   const [intents, setIntents] = useState(null);
   const [loadError, setLoadError] = useState(null);
@@ -516,6 +688,7 @@ function HqPrices({ shop, shelfRunning, shelfPanel }) {
         </p>
       )}
       <ShelfOutcomes panel={shelfPanel} />
+      <PricingCoverage pulsePanel={pulsePanel} shelfPanel={shelfPanel} />
       {currentIntent ? (
         <p className="hq-card__line">
           Your store is on <strong>policy version {currentIntent.result.version}</strong>,
@@ -528,7 +701,7 @@ function HqPrices({ shop, shelfRunning, shelfPanel }) {
         </p>
       )}
 
-      <section className="hq-card hq-editor">
+      <section className="hq-card hq-editor" id="hq-policy-editor">
         <h2>Policy</h2>
         <p className="hq-card__sub">
           The policy as structured data. Your pricing service validates
