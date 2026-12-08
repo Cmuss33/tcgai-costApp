@@ -312,6 +312,66 @@ class MorningGlanceTests(TestCase):
         payload = self._get({"shop": SHOP_A}).json()
         self.assertEqual(payload["products"]["pulse"]["status"], "not_running")
 
+    def test_shelf_outcome_metrics_pass_through_verbatim(self):
+        # The Prices view's Shelf outcomes section renders the newest
+        # Shelf snapshot's metrics as published (the estate's field
+        # spec: policy identity, run counts, holds in owner terms).
+        # The glance payload -- the Prices view's data source -- must
+        # carry every key verbatim, untransformed.
+        self._chat(self.this_month.replace(day=5), score=90)
+        metrics = {
+            "policy_version": 3,
+            "policy_rule": "Market price × 1.43",
+            "priced_count": 351,
+            "products_total": 400,
+            "ready_to_sell_pct": 87.8,
+            "held_count": 2,
+            "prices_changed_count": 33,
+            "holds": [
+                {"item": "Kabuto 141/102", "reason": "No market price for its own printing"},
+                {"item": "Meowth 53/102", "reason": "Market price too old to trust"},
+            ],
+            "last_run_at": "2026-12-05T05:02:01Z",
+        }
+        ProductOutcomeSnapshot.objects.create(
+            shop=SHOP_A, product="shelf", as_of=date(2026, 12, 5),
+            source="Shelf re-price run 20261205T050201Z, Dec 5, 2026",
+            metrics=metrics,
+        )
+        shelf = self._get().json()["products"]["shelf"]
+        self.assertEqual(shelf["status"], "measured")
+        self.assertEqual(shelf["as_of"], "2026-12-05")
+        self.assertEqual(
+            shelf["source"], "Shelf re-price run 20261205T050201Z, Dec 5, 2026"
+        )
+        self.assertEqual(shelf["metrics"], metrics)
+
+    def test_shelf_outcome_payload_carries_no_internal_numbers(self):
+        # A fully populated Shelf outcomes payload is still inside the
+        # boundary: no internal key at any depth, holds included.
+        self._chat(self.this_month.replace(day=5), score=90)
+        ProductOutcomeSnapshot.objects.create(
+            shop=SHOP_A, product="shelf", as_of=date(2026, 12, 5),
+            source="Shelf re-price run 20261205T050201Z, Dec 5, 2026",
+            metrics={
+                "policy_version": 3,
+                "policy_rule": "Market price × 1.43",
+                "priced_count": 351,
+                "products_total": 400,
+                "ready_to_sell_pct": 87.8,
+                "held_count": 1,
+                "prices_changed_count": 33,
+                "holds": [{"item": "Kabuto 141/102", "reason": "No market price"}],
+                "last_run_at": "2026-12-05T05:02:01Z",
+            },
+        )
+        payload = self._get().json()
+        for key in _all_keys(payload):
+            for part in FORBIDDEN_KEY_PARTS:
+                self.assertNotIn(
+                    part, key.lower(), f"internal key leaked into HQ payload: {key}"
+                )
+
     def test_seeded_snapshots_are_the_verified_measurements(self):
         # Migrations 0037 + 0039 seed only verified measurements.
         # The latest PvpShoppe Pulse snapshot is the Dec 5 per-game

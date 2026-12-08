@@ -376,6 +376,7 @@ function HqView() {
               <HqPrices
                 shop={data.store}
                 shelfRunning={data.products?.shelf?.status === "measured"}
+                shelfPanel={data.products?.shelf}
               />
             ) : (
               <>
