@@ -96,6 +96,9 @@
 .hq-prices__intro { color: var(--dim); margin: 0 0 18px; max-width: 70ch; }
 .hq-prices__listhead { font-size: 1.25rem; margin: 28px 0 14px; }
 
+.hq-shelf-outcomes { margin: 0 0 18px; }
+.hq-shelf-outcomes h3 { margin: 16px 0 0; font-size: 1.05rem; }
+
 .hq-editor { margin-top: 18px; }
 .hq-editor h2 { margin: 0; font-size: 1.25rem; }
 .hq-editor__text {

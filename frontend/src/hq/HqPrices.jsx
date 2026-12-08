@@ -32,6 +32,25 @@ function isPlainObject(v) {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+const MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+function dateLabel(yyyyMmDd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(yyyyMmDd || "");
+  if (!m) return yyyyMmDd || "";
+  return `${MONTH_NAMES[parseInt(m[2], 10) - 1]} ${parseInt(m[3], 10)}, ${m[1]}`;
+}
+
+function num(n) {
+  return typeof n === "number" ? n.toLocaleString("en-CA") : n;
+}
+
+function pct(n) {
+  return typeof n === "number" ? n.toFixed(1) : n;
+}
+
 /* The estate's preview, rendered as posted (policy API contract
    section 4): counts, holds by reason, price bands, largest movers,
    catalogue value. The figures are owner terms by construction on
@@ -231,13 +250,106 @@ function IntentCard({ intent }) {
   );
 }
 
+const HOLDS_DISPLAY_CAP = 25;
+
+/* Shelf outcomes: the newest Shelf snapshot for this store, rendered
+   as published. The estate posts these figures through the snapshot
+   ingest after a pricing run; this section renders the keys that are
+   present, omits the ones that are not, and computes nothing. Two key
+   spellings predate the field spec -- catalogue_products for
+   products_total, prices_changed_in_latest_run for
+   prices_changed_count -- so both spellings are read, the spec
+   spelling first. With no snapshot the section is the honest
+   not-running state, like every HQ panel. */
+function ShelfOutcomes({ panel }) {
+  if (!panel) return null;
+  if (panel.status !== "measured") {
+    return (
+      <section className="hq-card hq-shelf-outcomes">
+        <h2>Shelf outcomes</h2>
+        <p className="hq-card__sub">Your prices, set by your rules</p>
+        <p className="hq-card__empty">{panel.message}</p>
+      </section>
+    );
+  }
+  const m = isPlainObject(panel.metrics) ? panel.metrics : {};
+  const productsTotal = m.products_total ?? m.catalogue_products;
+  const pricesChanged = m.prices_changed_count ?? m.prices_changed_in_latest_run;
+  const holds = Array.isArray(m.holds) ? m.holds : [];
+  const shownHolds = holds.slice(0, HOLDS_DISPLAY_CAP);
+  return (
+    <section className="hq-card hq-shelf-outcomes">
+      <h2>Shelf outcomes</h2>
+      <p className="hq-card__sub">Your prices, set by your rules</p>
+      {m.policy_version != null && (
+        <p className="hq-card__line">
+          Running <strong>policy version {m.policy_version}</strong>
+          {m.policy_rule ? ` — ${m.policy_rule}` : ""}
+        </p>
+      )}
+      {m.policy_version == null && m.policy_rule && (
+        <p className="hq-card__line">Pricing rule: {m.policy_rule}</p>
+      )}
+      {m.ready_to_sell_pct != null && (
+        <p className="hq-card__line">
+          <strong>{pct(m.ready_to_sell_pct)}%</strong> of your products are
+          ready to sell
+          {m.priced_count != null && productsTotal != null &&
+            ` (${num(m.priced_count)} of ${num(productsTotal)} priced)`}
+        </p>
+      )}
+      {pricesChanged != null && (
+        <p className="hq-card__line">
+          <strong>{num(pricesChanged)}</strong> prices updated in the
+          latest pricing run
+        </p>
+      )}
+      {m.held_count != null && m.held_count > 0 && (
+        <p className="hq-card__line">
+          {num(m.held_count)} products held from repricing in the latest
+          run, so nothing was priced off the wrong card
+        </p>
+      )}
+      {m.held_count === 0 && (
+        <p className="hq-card__line">
+          No products were held from repricing in the latest run
+        </p>
+      )}
+      {m.last_run_at && (
+        <p className="hq-card__line">
+          Latest pricing run: {dateTimeLabel(m.last_run_at)}
+        </p>
+      )}
+      {holds.length > 0 && (
+        <>
+          <h3>Held products</h3>
+          <ul className="hq-trend">
+            {shownHolds.map((h, i) => (
+              <li key={i}>
+                <span>{isPlainObject(h) ? h.item : String(h)}</span>
+                <span>{isPlainObject(h) ? h.reason : ""}</span>
+              </li>
+            ))}
+          </ul>
+          {holds.length > shownHolds.length && (
+            <p className="hq-card__line">
+              and {num(holds.length - shownHolds.length)} more
+            </p>
+          )}
+        </>
+      )}
+      <p className="hq-card__asof">Measured {dateLabel(panel.as_of)}</p>
+    </section>
+  );
+}
+
 /* Verity HQ -- Prices: the owner policy channel. The page records
    intents (dry-run / apply / re-apply) for the store and polls for
    the estate's outcomes; it holds no connection to the estate and
    computes nothing about prices itself. The candidate editor works
    on the policy body as JSON -- the estate validates it against the
    contract and refuses anything it cannot run, in the open. */
-function HqPrices({ shop, shelfRunning }) {
+function HqPrices({ shop, shelfRunning, shelfPanel }) {
   const navigate = useNavigate();
   const [intents, setIntents] = useState(null);
   const [loadError, setLoadError] = useState(null);
@@ -403,6 +515,7 @@ function HqPrices({ shop, shelfRunning }) {
           record here will wait until it is.
         </p>
       )}
+      <ShelfOutcomes panel={shelfPanel} />
       {currentIntent ? (
         <p className="hq-card__line">
           Your store is on <strong>policy version {currentIntent.result.version}</strong>,
