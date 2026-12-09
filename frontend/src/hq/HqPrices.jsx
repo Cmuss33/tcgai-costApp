@@ -426,7 +426,7 @@ function PricingCoverage({ pulsePanel, shelfPanel }) {
         <>
           <p className="hq-card__line">
             <strong>{pct(scorePct)}%</strong> of cards that can be
-            priced with confidence are priced ({num(pricedCount)} of
+            priced with confidence are priced ({num(pricedCount)} of{' '}
             {num(eligible)})
           </p>
           <p className="hq-card__asof">
