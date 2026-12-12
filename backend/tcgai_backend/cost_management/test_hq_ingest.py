@@ -37,6 +37,36 @@ TOKEN = "unit-test-token"
 SOURCE = "Pulse watchdog measurement (unit test)"
 METRICS = {"priced_pct": 94.1, "priced_count": 67325, "catalogue_total": 71520}
 
+# The estate publisher's policy-state post (policy API contract
+# section 10): both families' current versions and history, in the
+# metrics' "families" object. Bodies are owner terms by construction.
+POLICY_METRICS = {
+    "families": {
+        "pricing": {
+            "written": True,
+            "current": {
+                "version": 3,
+                "body": {"rule": "market_fx_v2", "fx_rate": "1.43"},
+                "author": "owner",
+                "change_note": "Widen the cheap band",
+                "effective_at": "2026-12-05T12:43:43Z",
+                "current": True,
+            },
+            "versions": [
+                {
+                    "version": 3,
+                    "author": "owner",
+                    "change_note": "Widen the cheap band",
+                    "effective_at": "2026-12-05T12:43:43Z",
+                    "superseded_at": None,
+                    "current": True,
+                }
+            ],
+        },
+        "buylist": {"written": False, "current": None, "versions": []},
+    }
+}
+
 
 @override_settings(COSTAPP_API_TOKEN=TOKEN)
 class IngestSnapshotTests(TestCase):
@@ -197,6 +227,55 @@ class IngestSnapshotTests(TestCase):
         self.assertEqual(
             ProductOutcomeSnapshot.objects.filter(shop=snap_shop).count(), 2
         )
+
+    # --- The policy product (contract section 10) ------------------------
+
+    def test_policy_product_is_accepted_and_stored_verbatim(self):
+        self._make_known_shop()
+        resp = self._post(
+            self._payload(
+                product="policy",
+                source="estate-publisher",
+                metrics=POLICY_METRICS,
+            )
+        )
+        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(resp.json()["product"], "policy")
+        snapshot = ProductOutcomeSnapshot.objects.get(shop=SHOP, product="policy")
+        self.assertEqual(snapshot.metrics, POLICY_METRICS)
+        self.assertEqual(snapshot.source, "estate-publisher")
+
+    def test_policy_snapshot_does_not_disturb_the_glance(self):
+        self._make_known_shop()
+        resp = self._post(
+            self._payload(
+                product="policy",
+                source="estate-publisher",
+                metrics=POLICY_METRICS,
+            )
+        )
+        self.assertEqual(resp.status_code, 201)
+
+        self.client.force_login(self.user)
+        payload = self.client.get(GLANCE_URL, {"shop": SHOP}).json()
+        # The glance has exactly its four panels -- policy state is not
+        # one of them -- and none of the policy payload crosses into it.
+        self.assertEqual(
+            set(payload["products"]),
+            {"shopper", "pulse", "shelf", "backoffice"},
+        )
+        self.assertEqual(payload["products"]["pulse"]["status"], "not_running")
+        self.assertNotIn("Widen the cheap band", json.dumps(payload))
+
+    def test_policy_same_day_duplicate_is_409(self):
+        self._make_known_shop()
+        payload = self._payload(
+            product="policy", source="estate-publisher", metrics=POLICY_METRICS
+        )
+        self.assertEqual(self._post(payload).status_code, 201)
+        self.assertEqual(self._post(payload).status_code, 409)
+        snapshot = ProductOutcomeSnapshot.objects.get(shop=SHOP, product="policy")
+        self.assertEqual(snapshot.metrics, POLICY_METRICS)
 
     # --- Same-day duplicate ---------------------------------------------
 
