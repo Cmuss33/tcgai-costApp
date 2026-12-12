@@ -163,3 +163,110 @@
   background: var(--bg); border: 1px solid var(--edge);
   font-size: 0.82rem; line-height: 1.5; color: var(--dim);
 }
+
+/* Field-by-field policy editor (Shelf editor build, 2026-12-12).
+   Every control stays usable at phone width — preview and apply
+   are never desktop-only. */
+.hq-btn--small { padding: 4px 10px; font-size: 0.85rem; }
+
+.hq-policy-home h3 { margin: 16px 0 0; font-size: 1.05rem; }
+.hq-policy-home .hq-trend li { align-items: center; }
+
+.hq-editor-sections { display: flex; flex-direction: column; gap: 14px; margin-top: 14px; }
+.hq-section {
+  border: 1px solid var(--edge); border-radius: 12px; padding: 14px 16px 16px;
+}
+.hq-section > h3 { margin: 0 0 4px; font-size: 1.05rem; }
+
+.hq-field {
+  display: flex; flex-direction: column; gap: 4px;
+  flex: 1 1 10rem; min-width: 0;
+}
+.hq-field__label { font-size: 0.85rem; color: var(--dim); }
+.hq-field input, .hq-field select {
+  font: inherit; padding: 7px 10px; border-radius: 8px;
+  background: var(--bg); color: var(--text); border: 1px solid var(--edge);
+  min-width: 0; width: 100%;
+}
+.hq-field__row { display: flex; align-items: center; gap: 6px; }
+.hq-field__row input { flex: 1 1 auto; }
+.hq-field__suffix { color: var(--dim); font-size: 0.9rem; }
+.hq-field__hint { font-size: 0.8rem; color: var(--dim); }
+.hq-fieldrow { display: flex; gap: 12px; flex-wrap: wrap; }
+
+.hq-rec {
+  display: inline-block; font-size: 0.72rem; font-weight: 600;
+  padding: 1px 8px; border-radius: 999px; white-space: nowrap;
+  background: rgba(106, 155, 255, 0.16); color: #6a9bff;
+}
+.hq-confirmed {
+  display: inline-block; font-size: 0.72rem; font-weight: 600;
+  padding: 1px 8px; border-radius: 999px; white-space: nowrap;
+  color: var(--good); border: 1px solid var(--good);
+}
+
+.hq-check {
+  display: flex; align-items: flex-start; gap: 7px;
+  font-size: 0.95rem; cursor: pointer; flex: 1 1 12rem;
+}
+.hq-check input { margin-top: 4px; }
+
+.hq-bands { display: flex; flex-direction: column; gap: 6px; }
+.hq-bandrow { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
+.hq-bandrow__label {
+  flex: 0 0 auto; font-size: 0.85rem; color: var(--dim); padding-bottom: 9px;
+}
+
+.hq-rule {
+  border: 1px solid var(--edge); border-radius: 12px; padding: 12px 14px 14px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.hq-rule__head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.hq-rule__head select {
+  font: inherit; padding: 6px 8px; border-radius: 8px;
+  background: var(--bg); color: var(--text); border: 1px solid var(--edge);
+  max-width: 100%;
+}
+.hq-bandname { flex: 1 1 10rem; }
+.hq-bandname input {
+  font: inherit; width: 100%; padding: 6px 10px; border-radius: 8px;
+  background: var(--bg); color: var(--text); border: 1px solid var(--edge);
+}
+
+.hq-term { border-top: 1px dashed var(--edge); padding-top: 10px; margin-top: 6px; }
+.hq-term__head {
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 6px;
+}
+.hq-term--off { opacity: 0.75; }
+.hq-scopegroup { font-size: 0.9rem; font-weight: 600; margin: 8px 0 4px; }
+
+.hq-freeze { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 8px; }
+.hq-pin {
+  display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end;
+  border-top: 1px dashed var(--edge); padding-top: 10px; margin-top: 6px;
+}
+.hq-pin__warn { flex: 1 1 100%; color: var(--gentle); font-size: 0.9rem; margin: 0; }
+
+.hq-preview__head { margin: 12px 0 2px; font-weight: 600; color: var(--text); }
+
+.hq-ladder { display: flex; flex-direction: column; gap: 5px; }
+.hq-ladder__row {
+  display: grid; gap: 8px; align-items: center;
+  grid-template-columns: minmax(6.5rem, 1.2fr) 2.2rem 4.6rem 4.6rem auto;
+}
+.hq-ladder__row--head { font-size: 0.8rem; color: var(--dim); }
+.hq-ladder__row input[type="number"] {
+  font: inherit; width: 100%; padding: 6px 8px; border-radius: 8px;
+  background: var(--bg); color: var(--text); border: 1px solid var(--edge);
+}
+.hq-ladder__row input:disabled { opacity: 0.45; }
+
+.hq__errorlist { margin: 10px 0 0; padding-left: 20px; color: var(--bad); font-size: 0.9rem; }
+
+@media (max-width: 34rem) {
+  .hq-field { flex-basis: 100%; }
+  .hq-ladder__row {
+    grid-template-columns: minmax(5.2rem, 1fr) 2rem 3.8rem 3.8rem auto;
+    gap: 5px;
+  }
+}
