@@ -1,5 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import {
+  BuylistEditor,
+  BuylistPreview,
+  PolicyHome,
+  PreviewSections,
+  PricingEditor,
+  buildBuylistCandidate,
+  buildPricingCandidate,
+  seedBuylistForm,
+  seedPricingForm,
+  validateBuylistForm,
+  validatePricingForm,
+} from "./PolicyEditor";
 
 const API_URL = import.meta.env.VITE_API_URL ?? "";
 
@@ -152,6 +165,7 @@ function Preview({ preview }) {
             ` · ${preview.facts_past_freshness_bar} past the freshness bar`}
         </p>
       )}
+      <PreviewSections preview={preview} />
     </div>
   );
 }
@@ -171,6 +185,7 @@ function RawDetails({ label, value }) {
    dry-runs, the version + run receipt for applies, the error detail
    for failures -- and the full payload one tap away, verbatim. */
 function IntentCard({ intent }) {
+  const family = intent.family === "buylist" ? "buylist" : "pricing";
   const result = isPlainObject(intent.result) ? intent.result : null;
   const preview = result
     ? isPlainObject(result.preview)
@@ -191,7 +206,10 @@ function IntentCard({ intent }) {
   return (
     <section className="hq-card hq-intent">
       <div className="hq-intent__head">
-        <h3>{KIND_LABELS[intent.kind] ?? intent.kind}</h3>
+        <h3>
+          {KIND_LABELS[intent.kind] ?? intent.kind}{" "}
+          <span className="hq-pill">{family === "buylist" ? "Buylist" : "Pricing"}</span>
+        </h3>
         <span className={`hq-pill hq-pill--${intent.status}`}>
           {intent.status === "pending"
             ? "Running"
@@ -226,7 +244,17 @@ function IntentCard({ intent }) {
 
       {intent.status === "completed" && result?.version != null && (
         <p className="hq-card__line">
-          Your store is now on <strong>policy version {result.version}</strong>
+          {family === "buylist" ? (
+            <>
+              Your store's buylist is now on{" "}
+              <strong>version {result.version}</strong>
+            </>
+          ) : (
+            <>
+              Your store is now on{" "}
+              <strong>policy version {result.version}</strong>
+            </>
+          )}
           {result.from_version != null &&
             ` (was version ${result.from_version})`}
           .
@@ -242,7 +270,12 @@ function IntentCard({ intent }) {
               .join(", ")}`}
         </p>
       )}
-      {preview && <Preview preview={preview} />}
+      {preview &&
+        (family === "buylist" ? (
+          <BuylistPreview preview={preview} />
+        ) : (
+          <Preview preview={preview} />
+        ))}
 
       <RawDetails label="Policy for this request" value={intent.candidate} />
       <RawDetails label="Full result, as sent back" value={intent.result} />
@@ -540,26 +573,34 @@ function PricingCoverage({ pulsePanel, shelfPanel }) {
 }
 
 /* Verity HQ -- Prices: the owner policy channel. The page records
-   intents (dry-run / apply / re-apply) for the store and polls for
-   the estate's outcomes; it holds no connection to the estate and
-   computes nothing about prices itself. The candidate editor works
-   on the policy body as JSON -- the estate validates it against the
-   contract and refuses anything it cannot run, in the open. */
+   intents (dry-run / apply / re-apply) for the store, per policy
+   family, and polls for the estate's outcomes; it holds no
+   connection to the estate and computes nothing about prices
+   itself. The editor is field-by-field (PolicyEditor.jsx): it
+   seeds from the estate publisher's latest posted policy state
+   (the policy_state endpoint), falling back to the store's own
+   intent history, and every change travels the mandatory flow --
+   edit, dry-run preview, apply behind a confirm, re-apply to roll
+   back. The estate validates each candidate against the contract
+   and refuses anything it cannot run, in the open. */
 function HqPrices({ shop, shelfRunning, shelfPanel, pulsePanel }) {
   const navigate = useNavigate();
   const [intents, setIntents] = useState(null);
   const [loadError, setLoadError] = useState(null);
-  const [candidateText, setCandidateText] = useState("");
-  const [note, setNote] = useState("");
+  const [policyState, setPolicyState] = useState(null);
+  const [stateLoaded, setStateLoaded] = useState(false);
+  const [family, setFamily] = useState("pricing");
+  const [pricingForm, setPricingForm] = useState(null);
+  const [buylistForm, setBuylistForm] = useState(null);
+  const [notes, setNotes] = useState({ pricing: "", buylist: "" });
+  const [formErrors, setFormErrors] = useState([]);
   const [formError, setFormError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
-  const [confirmingApply, setConfirmingApply] = useState(false);
-  const [reapplyVersion, setReapplyVersion] = useState("");
-  const [reapplyNote, setReapplyNote] = useState("");
-  const [confirmingReapply, setConfirmingReapply] = useState(false);
-  const editedRef = useRef(false);
+  const [confirmingApply, setConfirmingApply] = useState(null);
+  const touchedRef = useRef({ pricing: false, buylist: false });
+  const seededRef = useRef({ pricing: false, buylist: false });
 
-  const load = useCallback(async () => {
+  const loadIntents = useCallback(async () => {
     const qs = shop ? `?shop=${encodeURIComponent(shop)}` : "";
     const res = await fetch(
       `${API_URL}/api/cost/hq/policy_intents/mine/${qs}`,
@@ -574,48 +615,94 @@ function HqPrices({ shop, shelfRunning, shelfPanel, pulsePanel }) {
     return Array.isArray(body.intents) ? body.intents : [];
   }, [navigate, shop]);
 
+  const loadState = useCallback(async () => {
+    const qs = shop ? `?shop=${encodeURIComponent(shop)}` : "";
+    const res = await fetch(`${API_URL}/api/cost/hq/policy_state/${qs}`, {
+      credentials: "include",
+    });
+    if (res.status === 401 || res.status === 403) {
+      navigate("/");
+      return null;
+    }
+    if (!res.ok) throw new Error(`policy_state ${res.status}`);
+    return res.json();
+  }, [navigate, shop]);
+
   useEffect(() => {
     let cancelled = false;
-    load()
+    loadIntents()
       .then((list) => {
         if (cancelled || list === null) return;
         setIntents(list);
         setLoadError(null);
-        if (!editedRef.current) {
-          const seed = list.find(
-            (i) =>
-              (i.kind === "dry_run" || i.kind === "apply") &&
-              isPlainObject(i.candidate),
-          );
-          if (seed) {
-            setCandidateText(JSON.stringify(seed.candidate, null, 2));
-          }
-        }
       })
       .catch(() => {
         if (!cancelled) {
           setLoadError("Couldn't load your pricing requests. Try again in a moment.");
         }
       });
+    loadState()
+      .then((state) => {
+        if (cancelled || state === null) return;
+        setPolicyState(state);
+        setStateLoaded(true);
+      })
+      .catch(() => {
+        if (!cancelled) setStateLoaded(true);
+      });
     return () => {
       cancelled = true;
     };
-  }, [load]);
+  }, [loadIntents, loadState]);
 
   const hasPending = (intents ?? []).some((i) => i.status === "pending");
   useEffect(() => {
     if (!hasPending) return undefined;
     const timer = setInterval(() => {
-      load()
+      loadIntents()
         .then((list) => {
           if (list !== null) setIntents(list);
         })
         .catch(() => {});
+      loadState()
+        .then((state) => {
+          if (state !== null) setPolicyState(state);
+        })
+        .catch(() => {});
     }, 4000);
     return () => clearInterval(timer);
-  }, [hasPending, load]);
+  }, [hasPending, loadIntents, loadState]);
 
-  const createIntent = async (kind, candidate, changeNote) => {
+  /* Seeding: the posted policy state first, HQ's own intent history
+   * as the fallback (contract section 10). A family is seeded once,
+   * and never over the owner's own edits. */
+  useEffect(() => {
+    if (intents === null || !stateLoaded) return;
+    const families = isPlainObject(policyState?.families)
+      ? policyState.families
+      : null;
+    const intentBody = (fam) => {
+      const hit = intents.find(
+        (i) =>
+          (i.family ?? "pricing") === fam &&
+          (i.kind === "dry_run" || i.kind === "apply") &&
+          isPlainObject(i.candidate),
+      );
+      return hit ? hit.candidate : null;
+    };
+    if (!seededRef.current.pricing && !touchedRef.current.pricing) {
+      seededRef.current.pricing = true;
+      const posted = families?.pricing?.current?.body;
+      setPricingForm(seedPricingForm(posted ?? intentBody("pricing")));
+    }
+    if (!seededRef.current.buylist && !touchedRef.current.buylist) {
+      seededRef.current.buylist = true;
+      const posted = families?.buylist?.current?.body;
+      setBuylistForm(seedBuylistForm(posted ?? intentBody("buylist")));
+    }
+  }, [intents, policyState, stateLoaded]);
+
+  const createIntent = async (kind, candidate, changeNote, fam) => {
     setSubmitting(true);
     setFormError(null);
     try {
@@ -626,6 +713,7 @@ function HqPrices({ shop, shelfRunning, shelfPanel, pulsePanel }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           kind,
+          family: fam,
           change_note: changeNote,
           candidate,
         }),
@@ -634,9 +722,8 @@ function HqPrices({ shop, shelfRunning, shelfPanel, pulsePanel }) {
       if (!res.ok) {
         throw new Error(body.error || `Request failed (${res.status})`);
       }
-      setConfirmingApply(false);
-      setConfirmingReapply(false);
-      const list = await load();
+      setConfirmingApply(null);
+      const list = await loadIntents();
       if (list !== null) setIntents(list);
     } catch (err) {
       setFormError(err.message || "Couldn't record that request.");
@@ -645,56 +732,63 @@ function HqPrices({ shop, shelfRunning, shelfPanel, pulsePanel }) {
     }
   };
 
-  const parseCandidate = () => {
-    let parsed;
-    try {
-      parsed = JSON.parse(candidateText);
-    } catch {
-      setFormError("The policy isn't valid JSON yet — check the text and try again.");
-      return null;
+  const buildAndValidate = (fam) => {
+    if (fam === "pricing") {
+      const errors = validatePricingForm(pricingForm);
+      setFormErrors(errors);
+      if (errors.length) return null;
+      return buildPricingCandidate(pricingForm);
     }
-    if (!isPlainObject(parsed)) {
-      setFormError("The policy must be a JSON object.");
-      return null;
-    }
-    return parsed;
+    const errors = validateBuylistForm(buylistForm);
+    setFormErrors(errors);
+    if (errors.length) return null;
+    return buildBuylistCandidate(buylistForm);
   };
 
   const onDryRun = () => {
-    const candidate = parseCandidate();
-    if (candidate) createIntent("dry_run", candidate, note);
+    const candidate = buildAndValidate(family);
+    if (candidate) createIntent("dry_run", candidate, notes[family], family);
   };
 
   const onApply = () => {
-    const candidate = parseCandidate();
-    if (candidate) createIntent("apply", candidate, note);
+    const candidate = buildAndValidate(family);
+    if (candidate) createIntent("apply", candidate, notes[family], family);
   };
 
-  const knownVersions = [
+  const onReapply = (version, note) => {
+    createIntent("reapply", { version }, note, family);
+  };
+
+  const knownVersionsFor = (fam) => [
     ...new Set(
       (intents ?? [])
-        .filter((i) => i.status === "completed" && isPlainObject(i.result))
+        .filter(
+          (i) =>
+            (i.family ?? "pricing") === fam &&
+            i.status === "completed" &&
+            isPlainObject(i.result),
+        )
         .map((i) => i.result.version)
         .filter((v) => typeof v === "number"),
     ),
   ].sort((a, b) => b - a);
 
-  const currentIntent = (intents ?? []).find(
-    (i) =>
-      i.status === "completed" &&
-      (i.kind === "apply" || i.kind === "reapply") &&
-      isPlainObject(i.result) &&
-      typeof i.result.version === "number",
-  );
-
-  const onReapply = () => {
-    const version = parseInt(reapplyVersion, 10);
-    if (!Number.isInteger(version) || version < 1) {
-      setFormError("Choose the version to re-apply.");
-      return;
-    }
-    createIntent("reapply", { version }, reapplyNote);
+  const currentVersionFor = (fam) => {
+    const hit = (intents ?? []).find(
+      (i) =>
+        (i.family ?? "pricing") === fam &&
+        i.status === "completed" &&
+        (i.kind === "apply" || i.kind === "reapply") &&
+        isPlainObject(i.result) &&
+        typeof i.result.version === "number",
+    );
+    return hit ? hit.result.version : null;
   };
+
+  const families = isPlainObject(policyState?.families)
+    ? policyState.families
+    : null;
+  const activeForm = family === "pricing" ? pricingForm : buylistForm;
 
   return (
     <div className="hq-prices">
@@ -713,70 +807,112 @@ function HqPrices({ shop, shelfRunning, shelfPanel, pulsePanel }) {
       )}
       <ShelfOutcomes panel={shelfPanel} />
       <PricingCoverage pulsePanel={pulsePanel} shelfPanel={shelfPanel} />
-      {currentIntent ? (
-        <p className="hq-card__line">
-          Your store is on <strong>policy version {currentIntent.result.version}</strong>,
-          set from HQ on {dateTimeLabel(currentIntent.resolved_at)}.
-        </p>
-      ) : (
-        <p className="hq-card__line">
-          No policy change has been made from HQ yet — your store is
-          running the policy it was set up with.
-        </p>
-      )}
 
       <section className="hq-card hq-editor" id="hq-policy-editor">
-        <h2>Policy</h2>
+        <h2>Your policy</h2>
         <p className="hq-card__sub">
-          The policy as structured data. Your pricing service validates
-          it and refuses anything it can't run — a refusal comes back
-          here with the reason.
+          The rules your prices are set by — and what you pay for
+          cards. Change a field, preview what it does, then apply.
+          Anything marked “Verity recommends” is Verity's best guess,
+          shown until you make it your own.
         </p>
-        <textarea
-          className="hq-editor__text"
-          value={candidateText}
-          rows={14}
-          spellCheck={false}
-          placeholder='{"rule": "market_fx_v2", "fx_rate": "1.43", "freshness_days": 14}'
-          onChange={(e) => {
-            editedRef.current = true;
-            setCandidateText(e.target.value);
-            setConfirmingApply(false);
-          }}
+        <div className="hq-tabs" role="tablist" aria-label="Policy family">
+          {[
+            ["pricing", "Pricing rules"],
+            ["buylist", "Buylist"],
+          ].map(([fam, label]) => (
+            <button
+              key={fam}
+              type="button"
+              role="tab"
+              aria-selected={family === fam}
+              className={`hq-tabs__btn${family === fam ? " hq-tabs__btn--on" : ""}`}
+              onClick={() => {
+                setFamily(fam);
+                setFormErrors([]);
+                setFormError(null);
+                setConfirmingApply(null);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <PolicyHome
+          family={family}
+          familyState={families?.[family] ?? null}
+          stateAsOf={policyState?.as_of ? dateLabel(policyState.as_of) : null}
+          fallbackCurrent={currentVersionFor(family)}
+          fallbackVersions={knownVersionsFor(family)}
+          onReapply={onReapply}
+          submitting={submitting}
         />
+
+        {activeForm === null ? (
+          <p className="hq__loading">Loading your policy…</p>
+        ) : family === "pricing" ? (
+          <PricingEditor
+            form={pricingForm}
+            setForm={(updater) => {
+              touchedRef.current.pricing = true;
+              setPricingForm(updater);
+            }}
+          />
+        ) : (
+          <BuylistEditor
+            form={buylistForm}
+            setForm={(updater) => {
+              touchedRef.current.buylist = true;
+              setBuylistForm(updater);
+            }}
+          />
+        )}
+
         <label className="hq-editor__note">
           Note for this change{" "}
           <input
             type="text"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
+            value={notes[family]}
+            onChange={(e) =>
+              setNotes((n) => ({ ...n, [family]: e.target.value }))
+            }
             placeholder="Why you're making it — kept with the version"
           />
         </label>
+        {formErrors.length > 0 && (
+          <ul className="hq__errorlist">
+            {formErrors.map((e, i) => (
+              <li key={i}>{e}</li>
+            ))}
+          </ul>
+        )}
         {formError && <p className="hq__error">{formError}</p>}
         <div className="hq-editor__actions">
           <button
             type="button"
             className="hq-btn"
-            disabled={submitting}
+            disabled={submitting || activeForm === null}
             onClick={onDryRun}
           >
             Preview this policy
           </button>
-          {!confirmingApply ? (
+          {confirmingApply !== family ? (
             <button
               type="button"
               className="hq-btn hq-btn--apply"
-              disabled={submitting}
+              disabled={submitting || activeForm === null}
               onClick={() => {
-                if (parseCandidate()) setConfirmingApply(true);
+                if (buildAndValidate(family)) setConfirmingApply(family);
               }}
             >
               Apply this policy
             </button>
           ) : (
             <span className="hq-editor__confirm">
-              Applying sets live prices under this policy.{" "}
+              {family === "buylist"
+                ? "Applying writes this buylist as your store's new version. "
+                : "Applying sets live prices under this policy. "}
               <button
                 type="button"
                 className="hq-btn hq-btn--apply"
@@ -789,91 +925,7 @@ function HqPrices({ shop, shelfRunning, shelfPanel, pulsePanel }) {
                 type="button"
                 className="hq-btn"
                 disabled={submitting}
-                onClick={() => setConfirmingApply(false)}
-              >
-                Cancel
-              </button>
-            </span>
-          )}
-        </div>
-
-        <div className="hq-editor__reapply">
-          <h3>Re-apply an earlier version</h3>
-          {knownVersions.length > 0 ? (
-            <label>
-              Version{" "}
-              <select
-                value={reapplyVersion}
-                onChange={(e) => {
-                  setReapplyVersion(e.target.value);
-                  setConfirmingReapply(false);
-                }}
-              >
-                <option value="">Choose…</option>
-                {knownVersions.map((v) => (
-                  <option key={v} value={v}>
-                    Version {v}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : (
-            <label>
-              Version{" "}
-              <input
-                type="number"
-                min="1"
-                value={reapplyVersion}
-                onChange={(e) => {
-                  setReapplyVersion(e.target.value);
-                  setConfirmingReapply(false);
-                }}
-              />
-            </label>
-          )}
-          <label>
-            Note{" "}
-            <input
-              type="text"
-              value={reapplyNote}
-              onChange={(e) => setReapplyNote(e.target.value)}
-              placeholder="Optional — the version gets one if you leave this blank"
-            />
-          </label>
-          {!confirmingReapply ? (
-            <button
-              type="button"
-              className="hq-btn"
-              disabled={submitting}
-              onClick={() => {
-                const v = parseInt(reapplyVersion, 10);
-                if (!Number.isInteger(v) || v < 1) {
-                  setFormError("Choose the version to re-apply.");
-                  return;
-                }
-                setFormError(null);
-                setConfirmingReapply(true);
-              }}
-            >
-              Re-apply
-            </button>
-          ) : (
-            <span className="hq-editor__confirm">
-              Version {reapplyVersion} becomes the live policy again, as
-              a new version.{" "}
-              <button
-                type="button"
-                className="hq-btn hq-btn--apply"
-                disabled={submitting}
-                onClick={onReapply}
-              >
-                Confirm re-apply
-              </button>{" "}
-              <button
-                type="button"
-                className="hq-btn"
-                disabled={submitting}
-                onClick={() => setConfirmingReapply(false)}
+                onClick={() => setConfirmingApply(null)}
               >
                 Cancel
               </button>
