@@ -8,9 +8,13 @@ posts each outcome back). Both must apply the SAME validation and
 the SAME first-result-wins rule, so the logic lives here, once:
 
 - kind must be one of the model's choices;
+- family must be one of the model's choices ("pricing" by default --
+  an intent that names no family is a pricing intent, so every intent
+  recorded before the buylist family existed is unchanged);
 - candidate must fit the kind: for dry_run / apply it is the full
-  policy body (the estate policy API contract's section 3 shape) and
-  must be a JSON object; for reapply it must name the source version
+  policy body (the estate policy API contract's section 3 shape; for
+  the buylist family, the section 9 ladder) and must be a JSON
+  object; for reapply it must name the source version
   ({"version": <positive int>}) -- re-applying is the estate's
   rollback, and a reapply without a version names nothing;
 - an intent is created pending, with its author recorded;
@@ -28,6 +32,7 @@ from django.utils import timezone
 from .models import PolicyIntent
 
 KINDS = dict(PolicyIntent.KIND_CHOICES)
+FAMILIES = dict(PolicyIntent.FAMILY_CHOICES)
 RESULT_STATUSES = ("completed", "failed")
 
 
@@ -52,16 +57,25 @@ def validate_candidate(kind, candidate):
             )
 
 
-def create_policy_intent(*, shop, kind, author, change_note, candidate):
+def create_policy_intent(
+    *, shop, kind, author, change_note, candidate, family="pricing"
+):
     """Validate and create one pending PolicyIntent.
 
-    Raises IntentValidationError for an unknown kind or a candidate
-    that does not fit the kind; nothing is written in that case.
+    Raises IntentValidationError for an unknown kind or family, or a
+    candidate that does not fit the kind; nothing is written in that
+    case.
     """
     if not isinstance(kind, str) or kind not in KINDS:
         raise IntentValidationError(
             f"Unknown kind '{kind}'. Expected one of: "
             + ", ".join(sorted(KINDS))
+            + "."
+        )
+    if not isinstance(family, str) or family not in FAMILIES:
+        raise IntentValidationError(
+            f"Unknown family '{family}'. Expected one of: "
+            + ", ".join(sorted(FAMILIES))
             + "."
         )
     validate_candidate(kind, candidate)
@@ -72,6 +86,7 @@ def create_policy_intent(*, shop, kind, author, change_note, candidate):
     return PolicyIntent.objects.create(
         shop=shop,
         kind=kind,
+        family=family,
         author=author,
         change_note=change_note,
         candidate=candidate,
@@ -125,6 +140,7 @@ def serialize_intent(intent):
         "id": intent.id,
         "shop": intent.shop,
         "kind": intent.kind,
+        "family": intent.family,
         "author": intent.author.get_username() if intent.author_id else None,
         "change_note": intent.change_note,
         "candidate": intent.candidate,

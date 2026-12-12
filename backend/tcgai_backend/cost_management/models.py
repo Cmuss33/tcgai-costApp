@@ -676,12 +676,20 @@ class ProductOutcomeSnapshot(models.Model):
     and percentages an owner may see). Internal numbers -- costs,
     tokens, per-chat grades, model detail -- must never be written into
     a snapshot; the HQ payload scan test pins the endpoint boundary.
+
+    The "policy" product is the odd one out: it is not a glance panel.
+    It carries the store's current Shelf policy state (both families'
+    current versions and history, per the policy API contract's
+    section 10) as posted by the estate publisher, and the Prices
+    page's policy editor reads it through its own owner endpoint --
+    the glance never selects it.
     """
 
     PRODUCT_CHOICES = [
         ("pulse", "Pulse"),
         ("shelf", "Shelf"),
         ("backoffice", "Backoffice"),
+        ("policy", "Policy state"),
     ]
 
     shop = models.CharField(max_length=255)
@@ -756,12 +764,25 @@ class PolicyIntent(models.Model):
     an error detail -- and is written exactly once: the first result
     posted wins, so a poller re-posting after a crash can never
     double-apply or overwrite the recorded outcome.
+
+    ``family`` is the policy family the intent belongs to (contract
+    v2 addendum section 9): "pricing" (the sell-side policy, the
+    default -- every intent recorded before the family existed is a
+    pricing intent) or "buylist" (the store's buying ladder, its own
+    version line on the estate). The families never mix: a pricing
+    candidate is a pricing body, a buylist candidate is the ladder,
+    and the estate poller routes on this field.
     """
 
     KIND_CHOICES = [
         ("dry_run", "Dry run"),
         ("apply", "Apply"),
         ("reapply", "Re-apply"),
+    ]
+
+    FAMILY_CHOICES = [
+        ("pricing", "Pricing"),
+        ("buylist", "Buylist"),
     ]
 
     STATUS_CHOICES = [
@@ -772,6 +793,9 @@ class PolicyIntent(models.Model):
 
     shop = models.CharField(max_length=255, db_index=True)
     kind = models.CharField(max_length=16, choices=KIND_CHOICES)
+    family = models.CharField(
+        max_length=16, choices=FAMILY_CHOICES, default="pricing"
+    )
     author = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,

@@ -187,6 +187,9 @@ class PolicyIntentTests(TestCase):
         self.assertEqual(row["id"], intent.id)
         self.assertEqual(row["shop"], SHOP_A)
         self.assertEqual(row["kind"], "dry_run")
+        # An intent recorded without a family is a pricing intent --
+        # every intent from before the family existed reads the same.
+        self.assertEqual(row["family"], "pricing")
         self.assertEqual(row["author"], "owner-a")
         self.assertEqual(row["change_note"], "Raise the freshness bar")
         self.assertEqual(row["candidate"], BODY)
@@ -324,6 +327,54 @@ class PolicyIntentTests(TestCase):
         self.assertEqual(resp.status_code, 201)
         self.assertEqual(resp.json()["kind"], "reapply")
         self.assertEqual(resp.json()["candidate"], {"version": 3})
+
+    # --- Family (contract v2 addendum section 9) ---------------------------
+
+    def test_owner_create_without_family_defaults_to_pricing(self):
+        resp = self._owner_post(
+            {"kind": "dry_run", "candidate": BODY}, user=self.owner
+        )
+        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(resp.json()["family"], "pricing")
+        intent = PolicyIntent.objects.get(pk=resp.json()["id"])
+        self.assertEqual(intent.family, "pricing")
+
+    def test_owner_create_buylist_family_round_trips(self):
+        ladder = {
+            "rule": "buylist_ladder_v1",
+            "enabled": True,
+            "bands": [{"name": "> $100"}],
+        }
+        resp = self._owner_post(
+            {"kind": "apply", "family": "buylist", "candidate": ladder},
+            user=self.owner,
+        )
+        self.assertEqual(resp.status_code, 201)
+        body = resp.json()
+        self.assertEqual(body["family"], "buylist")
+        self.assertEqual(body["candidate"], ladder)
+        intent = PolicyIntent.objects.get(pk=body["id"])
+        self.assertEqual(intent.family, "buylist")
+
+        # The poller's list carries the family through unchanged --
+        # it routes on it.
+        resp = self._machine_get({"status": "pending"})
+        (row,) = [i for i in resp.json()["intents"] if i["id"] == body["id"]]
+        self.assertEqual(row["family"], "buylist")
+
+        # And the owner's own reads carry it too.
+        self.client.force_login(self.owner)
+        resp = self.client.get(f"{COLLECTION_URL}{body['id']}/")
+        self.assertEqual(resp.json()["family"], "buylist")
+
+    def test_owner_create_unknown_family_is_400(self):
+        for family in ("sideways", "Pricing", 7):
+            resp = self._owner_post(
+                {"kind": "dry_run", "family": family, "candidate": BODY},
+                user=self.owner,
+            )
+            self.assertEqual(resp.status_code, 400, family)
+        self.assertEqual(PolicyIntent.objects.count(), 0)
 
     # --- Owner reads ---------------------------------------------------------
 

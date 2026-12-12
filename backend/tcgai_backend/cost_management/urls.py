@@ -58,6 +58,7 @@ urlpatterns = [
     path('hq/morning_glance/', hq_views.morning_glance, name='hq_morning_glance'),
     path('hq/ingest_snapshot/', hq_views.ingest_snapshot, name='hq_ingest_snapshot'),
     path('hq/policy_intents/', hq_views.policy_intents, name='hq_policy_intents'),
+    path('hq/policy_state/', hq_views.policy_state, name='hq_policy_state'),
     path('hq/policy_intents/mine/', hq_views.policy_intents_mine, name='hq_policy_intents_mine'),
     path('hq/policy_intents/<int:intent_id>/', hq_views.policy_intent_detail, name='hq_policy_intent_detail'),
     path('hq/policy_intents/<int:intent_id>/result/', hq_views.policy_intent_result, name='hq_policy_intent_result'),

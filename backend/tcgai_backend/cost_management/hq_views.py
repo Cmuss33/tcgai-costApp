@@ -12,7 +12,11 @@ glance renders (its contract is pinned at the view below), plus the
 policy-intent channel under /api/cost/hq/policy_intents/ -- the
 store-and-forward path by which an owner asks their store's Shelf
 estate to dry-run, apply or re-apply a pricing policy without HQ
-gaining any connection to the estate (pinned at the views below).
+gaining any connection to the estate (pinned at the views below) --
+plus the policy-state read under /api/cost/hq/policy_state/, which
+serves the estate publisher's latest "policy" snapshot (the current
+policy versions and history the Prices page's editor seeds from) to
+the store's own session, and to no one else.
 
 The split spec's hard rules shape every choice here:
 
@@ -564,6 +568,7 @@ def _policy_intent_owner_create(request):
         intent = create_policy_intent(
             shop=shop,
             kind=data.get("kind"),
+            family=data.get("family") or "pricing",
             author=request.user,
             change_note=data.get("change_note", ""),
             candidate=data.get("candidate"),
@@ -648,6 +653,62 @@ def policy_intents_mine(request):
             intents = intents.filter(shop=shop)
     return JsonResponse(
         {"intents": [serialize_intent(i) for i in intents[:100]]}
+    )
+
+
+@api_login_required
+@require_http_methods(["GET"])
+def policy_state(request):
+    """GET /api/cost/hq/policy_state/ -- the caller's store's policy state.
+
+    Session login only, with the owner surface's usual rule: an owner
+    account is flattened to its own store (a ?shop= naming another
+    store never takes effect); an internal login names the store with
+    ?shop=. The machine token is NOT accepted -- the estate publishes
+    policy state through the snapshot ingest, it does not read the
+    owner surface.
+
+    The state is the estate publisher's latest "policy" snapshot for
+    the store (policy API contract section 10): both families'
+    current versions and history, posted outbound-only by the estate
+    because HQ has no inbound path to the policy API. The payload is
+    the snapshot's families object verbatim, with its as-of date --
+    policy bodies and version records are owner terms by
+    construction, and HQ recomputes nothing. A store with no posted
+    state yet gets the honest not-posted shape (families null): the
+    Prices page then seeds its editor from the store's own intent
+    history, exactly as the contract's fallback provides.
+    """
+    shop = _intent_caller_shop(request)
+    if shop is None:
+        return JsonResponse(
+            {"error": "A shop is required (?shop=<domain>)."}, status=400
+        )
+    snapshot = (
+        ProductOutcomeSnapshot.objects.filter(shop=shop, product="policy")
+        .order_by("-as_of", "-id")
+        .first()
+    )
+    if snapshot is None:
+        return JsonResponse(
+            {
+                "shop": shop,
+                "status": "not_posted",
+                "as_of": None,
+                "source": None,
+                "families": None,
+            }
+        )
+    metrics = snapshot.metrics if isinstance(snapshot.metrics, dict) else {}
+    families = metrics.get("families")
+    return JsonResponse(
+        {
+            "shop": shop,
+            "status": "posted",
+            "as_of": snapshot.as_of.isoformat(),
+            "source": snapshot.source,
+            "families": families if isinstance(families, dict) else None,
+        }
     )
 
 
