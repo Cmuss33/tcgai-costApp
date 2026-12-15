@@ -599,7 +599,9 @@ def policy_intent_result(request, intent_id):
     """POST /api/cost/hq/policy_intents/<id>/result/ -- record an outcome.
 
     Machine token only. Body: {"status": "completed"|"failed",
-    "result": {...}}. FIRST RESULT WINS: an already-resolved intent
+    "result": {...}} -- the contract's "done" spelling is accepted
+    too and stored as "completed" (see hq_intents). FIRST RESULT
+    WINS: an already-resolved intent
     returns its recorded state with 200 and writes nothing, so the
     poller can safely re-post after a crash. A result for a pending
     intent records it (status, payload, resolved_at) and returns the

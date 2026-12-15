@@ -34,6 +34,13 @@ from .models import PolicyIntent
 KINDS = dict(PolicyIntent.KIND_CHOICES)
 FAMILIES = dict(PolicyIntent.FAMILY_CHOICES)
 RESULT_STATUSES = ("completed", "failed")
+# The governing intent-channel contract (verity-engine
+# docs/product/verity-shelf-policy-intent-channel-contract-2026-12-05.md)
+# names the success outcome "done"; the stored state -- and the
+# Dec 5-era hand-posted results -- use "completed". Accept the
+# contract spelling at the boundary and store the canonical one, so
+# the estate poller and HQ record the same outcome either way.
+RESULT_STATUS_ALIASES = {"done": "completed"}
 
 
 class IntentValidationError(ValueError):
@@ -104,6 +111,8 @@ def record_intent_result(intent, *, status, result):
     """
     if intent.status != "pending":
         return intent, False
+    if isinstance(status, str):
+        status = RESULT_STATUS_ALIASES.get(status, status)
     if status not in RESULT_STATUSES:
         raise IntentValidationError(
             f"Unknown result status '{status}'. Expected one of: "
