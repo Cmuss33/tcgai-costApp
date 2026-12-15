@@ -245,6 +245,70 @@ class PolicyIntentTests(TestCase):
         self.assertEqual(intent.status, "pending")
         self.assertIsNone(intent.result)
 
+    def test_result_post_contract_done_status_completes_intent(self):
+        # The intent-channel contract names the success outcome
+        # "done"; the endpoint accepts it and stores "completed".
+        intent = self._intent()
+        resp = self._machine_post_result(
+            intent.id, {"status": "done", "result": PREVIEW}
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["status"], "completed")
+        self.assertEqual(body["result"], PREVIEW)
+        self.assertIsNotNone(body["resolved_at"])
+        intent.refresh_from_db()
+        self.assertEqual(intent.status, "completed")
+        self.assertEqual(intent.result, PREVIEW)
+        self.assertIsNotNone(intent.resolved_at)
+
+    def test_result_post_first_result_wins_across_spellings(self):
+        # "done" recorded first: a later "completed" post returns the
+        # recorded state unchanged.
+        intent = self._intent()
+        first = self._machine_post_result(
+            intent.id, {"status": "done", "result": PREVIEW}
+        )
+        self.assertEqual(first.status_code, 200)
+        resolved_at = first.json()["resolved_at"]
+        second = self._machine_post_result(
+            intent.id,
+            {"status": "completed", "result": {"counts": {"priced": 0}}},
+        )
+        self.assertEqual(second.status_code, 200)
+        body = second.json()
+        self.assertEqual(body["status"], "completed")
+        self.assertEqual(body["result"], PREVIEW)
+        self.assertEqual(body["resolved_at"], resolved_at)
+        intent.refresh_from_db()
+        self.assertEqual(intent.result, PREVIEW)
+        # And the other way round: "completed" first, "done" second.
+        other = self._intent()
+        first = self._machine_post_result(
+            other.id, {"status": "completed", "result": PREVIEW}
+        )
+        self.assertEqual(first.status_code, 200)
+        second = self._machine_post_result(
+            other.id, {"status": "done", "result": {"counts": {"priced": 0}}}
+        )
+        self.assertEqual(second.status_code, 200)
+        body = second.json()
+        self.assertEqual(body["status"], "completed")
+        self.assertEqual(body["result"], PREVIEW)
+        other.refresh_from_db()
+        self.assertEqual(other.result, PREVIEW)
+
+    def test_result_post_unknown_status_is_400(self):
+        intent = self._intent()
+        resp = self._machine_post_result(
+            intent.id, {"status": "bogus", "result": {}}
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("Unknown result status 'bogus'", resp.json()["error"])
+        intent.refresh_from_db()
+        self.assertEqual(intent.status, "pending")
+        self.assertIsNone(intent.result)
+
     def test_result_post_unknown_id_is_404(self):
         resp = self._machine_post_result(
             999999, {"status": "completed", "result": PREVIEW}
