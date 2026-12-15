@@ -298,6 +298,113 @@ class PolicyIntentTests(TestCase):
         other.refresh_from_db()
         self.assertEqual(other.result, PREVIEW)
 
+    def test_result_post_flat_done_preview_completes_intent(self):
+        # The contract's result shape is flat: the poller posts the
+        # preview at the top level, with no nested "result" object.
+        # The stored outcome is {"preview": ...} verbatim.
+        intent = self._intent()
+        resp = self._machine_post_result(
+            intent.id, {"status": "done", "preview": PREVIEW}
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["status"], "completed")
+        self.assertEqual(body["result"], {"preview": PREVIEW})
+        self.assertIsNotNone(body["resolved_at"])
+        intent.refresh_from_db()
+        self.assertEqual(intent.status, "completed")
+        self.assertEqual(intent.result, {"preview": PREVIEW})
+        self.assertIsNotNone(intent.resolved_at)
+
+    def test_result_post_flat_done_with_new_version_stores_both(self):
+        # An apply outcome in the flat shape also carries the version
+        # the estate wrote; both fields land in the stored outcome.
+        intent = self._intent(kind="apply")
+        resp = self._machine_post_result(
+            intent.id,
+            {"status": "done", "preview": PREVIEW, "new_version": 7},
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["status"], "completed")
+        self.assertEqual(
+            body["result"], {"preview": PREVIEW, "new_version": 7}
+        )
+        intent.refresh_from_db()
+        self.assertEqual(
+            intent.result, {"preview": PREVIEW, "new_version": 7}
+        )
+
+    def test_result_post_flat_failed_stores_error(self):
+        intent = self._intent()
+        resp = self._machine_post_result(
+            intent.id,
+            {"status": "failed", "error": "policy rejected: bad field"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["status"], "failed")
+        self.assertEqual(body["result"], {"error": "policy rejected: bad field"})
+        self.assertIsNotNone(body["resolved_at"])
+        intent.refresh_from_db()
+        self.assertEqual(intent.status, "failed")
+        self.assertEqual(
+            intent.result, {"error": "policy rejected: bad field"}
+        )
+
+    def test_result_post_flat_done_without_preview_is_400(self):
+        # A flat done post with neither a preview nor a nested result
+        # carries no outcome: malformed, nothing written.
+        intent = self._intent()
+        resp = self._machine_post_result(intent.id, {"status": "done"})
+        self.assertEqual(resp.status_code, 400)
+        intent.refresh_from_db()
+        self.assertEqual(intent.status, "pending")
+        self.assertIsNone(intent.result)
+
+    def test_result_post_flat_failed_without_error_is_400(self):
+        intent = self._intent()
+        resp = self._machine_post_result(intent.id, {"status": "failed"})
+        self.assertEqual(resp.status_code, 400)
+        intent.refresh_from_db()
+        self.assertEqual(intent.status, "pending")
+        self.assertIsNone(intent.result)
+
+    def test_result_post_first_result_wins_across_shapes(self):
+        # Flat first: a later nested post returns the recorded state.
+        intent = self._intent()
+        first = self._machine_post_result(
+            intent.id, {"status": "done", "preview": PREVIEW}
+        )
+        self.assertEqual(first.status_code, 200)
+        resolved_at = first.json()["resolved_at"]
+        second = self._machine_post_result(
+            intent.id,
+            {"status": "completed", "result": {"counts": {"priced": 0}}},
+        )
+        self.assertEqual(second.status_code, 200)
+        body = second.json()
+        self.assertEqual(body["status"], "completed")
+        self.assertEqual(body["result"], {"preview": PREVIEW})
+        self.assertEqual(body["resolved_at"], resolved_at)
+        intent.refresh_from_db()
+        self.assertEqual(intent.result, {"preview": PREVIEW})
+        # Nested first: a later flat post returns the recorded state.
+        other = self._intent()
+        first = self._machine_post_result(
+            other.id, {"status": "completed", "result": PREVIEW}
+        )
+        self.assertEqual(first.status_code, 200)
+        second = self._machine_post_result(
+            other.id, {"status": "done", "preview": {"counts": {"priced": 0}}}
+        )
+        self.assertEqual(second.status_code, 200)
+        body = second.json()
+        self.assertEqual(body["status"], "completed")
+        self.assertEqual(body["result"], PREVIEW)
+        other.refresh_from_db()
+        self.assertEqual(other.result, PREVIEW)
+
     def test_result_post_unknown_status_is_400(self):
         intent = self._intent()
         resp = self._machine_post_result(

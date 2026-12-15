@@ -65,6 +65,7 @@ from .api_auth import api_login_required, api_token_required
 from .hq_intents import (
     IntentValidationError,
     create_policy_intent,
+    outcome_from_flat_fields,
     record_intent_result,
     serialize_intent,
 )
@@ -598,9 +599,12 @@ def policy_intents(request):
 def policy_intent_result(request, intent_id):
     """POST /api/cost/hq/policy_intents/<id>/result/ -- record an outcome.
 
-    Machine token only. Body: {"status": "completed"|"failed",
-    "result": {...}} -- the contract's "done" spelling is accepted
-    too and stored as "completed" (see hq_intents). FIRST RESULT
+    Machine token only. Two body shapes are accepted (see
+    hq_intents): the contract's flat shape {"status":
+    "done"|"failed", "preview": {...}, "new_version": n,
+    "error": "..."}, and the legacy nested shape {"status":
+    "completed"|"failed", "result": {...}}. The "done" spelling is
+    stored as "completed". FIRST RESULT
     WINS: an already-resolved intent
     returns its recorded state with 200 and writes nothing, so the
     poller can safely re-post after a crash. A result for a pending
@@ -627,8 +631,13 @@ def policy_intent_result(request, intent_id):
             {"error": "Request body must be a JSON object."}, status=400
         )
     try:
+        result = data.get("result")
+        if not isinstance(result, dict):
+            # No nested result object: the contract's flat shape --
+            # build the stored outcome from its outcome fields.
+            result = outcome_from_flat_fields(data)
         intent, _recorded = record_intent_result(
-            intent, status=data.get("status"), result=data.get("result")
+            intent, status=data.get("status"), result=result
         )
     except IntentValidationError as exc:
         return JsonResponse({"error": str(exc)}, status=400)
