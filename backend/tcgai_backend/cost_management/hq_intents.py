@@ -138,6 +138,46 @@ def record_intent_result(intent, *, status, result):
         return locked, True
 
 
+def outcome_from_flat_fields(data):
+    """Build the stored outcome object from the contract's flat
+    result body.
+
+    The intent-channel contract's "Post an intent's result" shape is
+    flat -- {"status": "done"|"failed", "preview": {...},
+    "new_version": n, "error": "..."} -- with no nested "result"
+    object; that nested shape is only what HQ's own Dec 5 hand-posted
+    proof used. The estate poller posts the flat shape, so the
+    endpoint accepts both: a done post stores {"preview": ...} (plus
+    "new_version" when the post carries one), a failed post stores
+    {"error": ...} -- the same outcome objects the owner surface
+    renders verbatim either way.
+
+    Raises IntentValidationError when the flat body cannot carry an
+    outcome: a done post with no preview object, a failed post with
+    no error string. Nothing is written in that case.
+    """
+    status = data.get("status")
+    if isinstance(status, str):
+        status = RESULT_STATUS_ALIASES.get(status, status)
+    if status == "failed":
+        error = data.get("error")
+        if not isinstance(error, str) or not error:
+            raise IntentValidationError(
+                "A failed result must carry an error message."
+            )
+        return {"error": error}
+    preview = data.get("preview")
+    if not isinstance(preview, dict):
+        raise IntentValidationError(
+            "A completed result must carry a preview object or a "
+            "result object."
+        )
+    outcome = {"preview": preview}
+    if data.get("new_version") is not None:
+        outcome["new_version"] = data["new_version"]
+    return outcome
+
+
 def serialize_intent(intent):
     """The wire shape both surfaces return for one intent.
 
